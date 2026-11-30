@@ -223,8 +223,9 @@ async def _reserve_pg_hold(
     product's ``maximum_impressions`` over an overlapping flight (see
     ``_overlapping``). Only a quote with a ``hold_owner``
     (an API-keyed buyer) places a hold: it lasts ``pg_hold_ttl_seconds``
-    and one owner may hold at most ``pg_hold_max_buyer_share`` of the cap
-    at once (409 ``pg_hold_limit_exceeded``). Anonymous quotes are checked
+    and an owner that already holds capacity may not stack holds past
+    ``pg_hold_max_buyer_share`` of the cap (409 ``pg_hold_limit_exceeded``);
+    its first hold is limited only by capacity. Anonymous quotes are checked
     but hold nothing. Products without a declared cap are not tracked.
     """
     from ..config import get_settings
@@ -247,17 +248,20 @@ async def _reserve_pg_hold(
             for e in overlapping.values()
             if e.get("state") == "held" and e.get("owner") == hold_owner
         )
-        if held_by_owner + impressions > settings.pg_hold_max_buyer_share * (
-            product.maximum_impressions
+        # The share limits stacking holds: a buyer with no outstanding hold
+        # may quote any volume that fits, as a single booking may book it.
+        if held_by_owner > 0 and held_by_owner + impressions > (
+            settings.pg_hold_max_buyer_share * product.maximum_impressions
         ):
             raise HTTPException(
                 status_code=409,
                 detail={
                     "error": "pg_hold_limit_exceeded",
                     "message": (
-                        "This buyer's outstanding PG quotes would hold more of "
-                        f"'{product.product_id}' than one buyer may hold at once. Book "
-                        "or let existing PG quotes lapse, or request fewer impressions."
+                        "This buyer's outstanding PG quotes already hold capacity on "
+                        f"'{product.product_id}', and this quote would take them past the "
+                        "share one buyer may hold at once. Book or let those quotes lapse, "
+                        "or request fewer impressions."
                     ),
                 },
             )

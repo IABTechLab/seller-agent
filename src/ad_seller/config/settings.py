@@ -251,7 +251,8 @@ class Settings(BaseSettings):
     # hold lapsed re-checks capacity. Capped at the quote TTL.
     pg_hold_ttl_seconds: int = Field(default=3600, gt=0, le=86400)
     # Largest fraction of a product's maximum_impressions that one buyer
-    # (API key) may hold in outstanding PG quotes at once.
+    # (API key) may hold across several outstanding PG quotes. A buyer with
+    # no outstanding hold may quote any volume that fits.
     pg_hold_max_buyer_share: float = Field(default=0.5, gt=0.0, le=1.0)
 
     # Session Configuration

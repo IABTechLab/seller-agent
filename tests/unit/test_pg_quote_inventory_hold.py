@@ -309,6 +309,36 @@ async def test_one_buyer_cannot_hold_more_than_its_share(storage):
     assert other.status_code == 200
 
 
+@pytest.mark.parametrize("path", ["keyed_quote", "anonymous_quote_then_keyed_booking", "template"])
+async def test_one_large_pg_request_on_an_empty_product_fits_at_the_default_share(storage, path):
+    settings = _settings(pg_hold_max_buyer_share=0.5)
+    large = 4_000_000  # 80% of the product, more than the 50% share
+
+    if path == "template":
+        resp = await _from_template(storage, large, settings=settings)
+        assert resp.status_code == 201, resp.text
+        return
+    quote = await _quote(
+        storage, large, settings=settings, key_id=None if path.startswith("anonymous") else "key-a"
+    )
+    assert quote.status_code == 200, quote.text
+    booked = await _book(storage, quote.json()["quote"]["quote_id"], settings=settings)
+    assert booked.status_code == 200, booked.text
+
+
+async def test_the_share_stops_a_buyer_stacking_holds_after_a_large_quote(storage):
+    settings = _settings(pg_hold_max_buyer_share=0.5)
+    assert (await _quote(storage, 3_500_000, settings=settings)).status_code == 200
+
+    stacked = await _quote(storage, 500_000, settings=settings)
+
+    assert stacked.status_code == 409
+    detail = stacked.json()["detail"]
+    assert detail["error"] == "pg_hold_limit_exceeded"
+    assert "already hold" in detail["message"]
+    assert (await _quote(storage, 1_000_000, settings=settings, key_id="key-b")).status_code == 200
+
+
 async def test_hold_lapses_before_the_quote_expires(storage):
     quote = (await _quote(storage, 3_000_000)).json()["quote"]
 
