@@ -600,3 +600,94 @@ async def test_cancelling_a_non_pg_deal_leaves_the_ledger_alone(storage):
     assert (await _cancel(storage, deal_id)).json()["results"][0]["success"]
 
     assert set(storage._store[HOLD_KEY]) == {kept}
+
+
+async def _curated(storage, impressions, deal_type="PG"):
+    return await _post(
+        storage,
+        "/api/v1/deals/curated",
+        {
+            "curator_id": "agent-range",
+            "deal_type": deal_type,
+            "product_id": "ctv-1",
+            "impressions": impressions,
+            "flight_start": JANUARY[0],
+            "flight_end": JANUARY[1],
+        },
+        key_id=None,
+    )
+
+
+async def test_curated_pg_deal_commits_through_the_ledger(storage):
+    over = await _curated(storage, 50_000_000)
+    assert over.status_code == 409, over.text
+    assert over.json()["detail"]["error"] == "insufficient_avails"
+    assert "available_impressions" not in over.json()["detail"]
+    assert not any(k.startswith("deal:") for k in storage._store)
+
+    created = await _curated(storage, 3_000_000)
+    assert created.status_code == 201, created.text
+    deal_id = created.json()["deal_id"]
+    assert storage._store[HOLD_KEY][deal_id]["state"] == "booked"
+    assert (await _quote(storage, 3_000_000)).status_code == 409
+
+    assert (await _cancel(storage, deal_id)).json()["results"][0]["success"]
+    assert deal_id not in storage._store[HOLD_KEY]
+
+
+async def test_curated_non_pg_deal_is_not_tracked(storage):
+    assert (await _curated(storage, 50_000_000, deal_type="PMP")).status_code == 201
+    assert not storage._store.get(HOLD_KEY)
+
+
+async def _migrate(storage, deal_id, **changes):
+    return await _post(
+        storage,
+        f"/api/v1/deals/{deal_id}/migrate",
+        {"old_deal_id": deal_id, "reason": "better path", **changes},
+    )
+
+
+async def test_migrating_a_pg_deal_moves_its_capacity_to_the_replacement(storage):
+    old_id = (await _from_template(storage, 4_000_000)).json()["deal_id"]
+
+    migrated = await _migrate(storage, old_id)
+
+    assert migrated.status_code == 201, migrated.text
+    new_id = migrated.json()["new_deal_id"]
+    assert set(storage._store[HOLD_KEY]) == {new_id}
+    assert storage._store[HOLD_KEY][new_id]["impressions"] == 4_000_000
+    assert (await _quote(storage, 2_000_000)).status_code == 409
+
+
+async def test_migrating_past_capacity_is_refused_and_keeps_the_old_deal(storage):
+    old_id = (await _from_template(storage, 4_000_000)).json()["deal_id"]
+
+    refused = await _migrate(storage, old_id, impressions=50_000_000)
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["error"] == "insufficient_avails"
+    assert storage._store[f"deal:{old_id}"]["status"] != "deprecated"
+    assert set(storage._store[HOLD_KEY]) == {old_id}
+    assert len([k for k in storage._store if k.startswith("deal:")]) == 1
+
+
+async def test_migrating_a_quote_booked_deal_replaces_its_quote_entry(storage):
+    quote_id = (await _quote(storage, 4_000_000)).json()["quote"]["quote_id"]
+    old_id = (await _book(storage, quote_id)).json()["deal"]["deal_id"]
+
+    migrated = await _migrate(storage, old_id)
+
+    assert migrated.status_code == 201, migrated.text
+    new_id = migrated.json()["new_deal_id"]
+    assert set(storage._store[HOLD_KEY]) == {new_id}
+    assert storage._store[HOLD_KEY][new_id]["impressions"] == 4_000_000
+
+
+async def test_migrating_a_pg_deal_to_pd_releases_its_capacity(storage):
+    old_id = (await _from_template(storage, 4_000_000)).json()["deal_id"]
+
+    assert (await _migrate(storage, old_id, deal_type="PD")).status_code == 201
+
+    assert not storage._store[HOLD_KEY]
+    assert (await _quote(storage, CAPACITY)).status_code == 200

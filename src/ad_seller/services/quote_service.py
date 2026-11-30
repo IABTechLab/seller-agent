@@ -286,13 +286,16 @@ async def _commit_pg_entry(
     flight_end: Any,
     get_product: Callable[[], Awaitable[Any]],
     disclose_remaining: bool,
+    replaces: Optional[str] = None,
 ) -> None:
     """Record ``entry_id`` as booked PG volume until its flight ends.
 
     A live hold is converted as is. Without one (anonymous quote, lapsed
     or lost hold, or a booking that never had a quote) the volume is
     re-checked against the remaining capacity first and refused with 409
-    ``insufficient_avails`` if it no longer fits.
+    ``insufficient_avails`` if it no longer fits. ``replaces`` names an
+    entry on the same product that this booking supersedes (a migrated
+    deal): it is removed in the same update, and kept if the check fails.
     """
     try:
         until = datetime.fromisoformat(str(flight_end)) + timedelta(days=1)
@@ -301,10 +304,13 @@ async def _commit_pg_entry(
     key = _inventory_hold_key(product_id)
     async with _ledger_lock(product_id):
         ledger = _active_holds(await storage.get(key), datetime.utcnow())
+        replaced = ledger.pop(replaces, None) if replaces else None
         entry = ledger.get(entry_id)
         if entry is None:
             product = await get_product()
             if not _tracks_capacity(product):
+                if replaced is not None:
+                    await storage.set(key, ledger)
                 return
             entry = {"impressions": impressions}
             _check_pg_capacity(
@@ -375,8 +381,14 @@ async def commit_pg_booking(
     flight_start: Any,
     flight_end: Any,
     disclose_remaining: bool = False,
+    replaces: Optional[str] = None,
 ) -> None:
-    """Reserve and commit PG volume booked without a quote (from-template)."""
+    """Reserve and commit PG volume booked without a quote.
+
+    Used by from-template, curated and migrated deals. ``replaces`` is the
+    ledger entry of a deal this booking supersedes on the same product
+    (see ``_commit_pg_entry``).
+    """
     if not _tracks_capacity(product):
         return
 
@@ -392,6 +404,7 @@ async def commit_pg_booking(
         flight_end,
         _product,
         disclose_remaining,
+        replaces,
     )
 
 

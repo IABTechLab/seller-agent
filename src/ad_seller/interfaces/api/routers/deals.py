@@ -586,7 +586,12 @@ async def migrate_deal(
 
     Returns the new deal with lineage metadata.
     """
-    return await deal_service.migrate_deal(deal_id, request)
+    return await deal_service.migrate_deal(
+        deal_id,
+        request,
+        await deps.get_product_catalog(),
+        disclose_remaining=api_key_record is not None,
+    )
 
 
 @router.post("/api/v1/deals/{deal_id}/deprecate", tags=["Deal Booking"])
