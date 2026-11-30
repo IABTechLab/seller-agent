@@ -864,6 +864,74 @@ class TestTemplateFlightDates:
         assert second["approval_id"] == first["approval_id"]
         assert second["flight_start"] == "2027-03-10"
 
+    async def test_resubmit_with_the_approved_dates_books_under_that_approval(
+        self, template_client, storage
+    ):
+        settings = _settings(approval_required_above_value=1000)
+        with _frozen_utc(datetime(2027, 3, 10, 23, 50)):
+            held = (await _template_rest(template_client, storage, settings)).json()
+        dated = {
+            **TEMPLATE_BODY,
+            "flight_start": held["flight_start"],
+            "flight_end": held["flight_end"],
+        }
+        with _frozen_utc(datetime(2027, 3, 11, 0, 5)):
+            pending = (await _template_rest(template_client, storage, settings, dated)).json()
+        assert pending["approval_id"] == held["approval_id"]
+        await ApprovalGate(storage).submit_decision(held["approval_id"], "approve", "operator")
+
+        with _frozen_utc(datetime(2027, 3, 11, 0, 10)):
+            booked = await _template_rest(template_client, storage, settings, dated)
+            undated = await _template_rest(template_client, storage, settings)
+            again = await _template_rest(template_client, storage, settings, dated)
+
+        assert booked.status_code == 201, booked.text
+        deal = booked.json()
+        assert (deal["flight_start"], deal["flight_end"]) == ("2027-03-10", "2027-04-09")
+        assert _deals(storage) == [f"deal:{deal['deal_id']}"]
+        assert storage._store[f"approval:{held['approval_id']}"]["status"] == "consumed"
+        # The approval is consumed: an undated re-submit is a new request
+        # (today's dates), and the same dated request again needs a new
+        # approval that names the deal it would repeat.
+        assert undated.status_code == 202
+        assert undated.json()["flight_start"] == "2027-03-11"
+        assert again.status_code == 202, again.text
+        repeat = storage._store[f"approval:{again.json()['approval_id']}"]["context"]
+        assert repeat["repeat_of"] == {
+            "approval_id": held["approval_id"],
+            "deal_id": deal["deal_id"],
+        }
+        assert "repeat_of" not in storage._store[f"approval:{held['approval_id']}"]["context"]
+
+    async def test_other_explicit_dates_leave_the_undated_approval_alone(
+        self, template_client, storage
+    ):
+        settings = _settings(approval_required_above_value=1000)
+        other = {**TEMPLATE_BODY, "flight_start": "2027-05-01", "flight_end": "2027-05-31"}
+        with _frozen_utc(datetime(2027, 3, 10, 12, 0)):
+            first = (await _template_rest(template_client, storage, settings)).json()
+            second = (await _template_rest(template_client, storage, settings, other)).json()
+            again = (await _template_rest(template_client, storage, settings)).json()
+
+        assert second["approval_id"] != first["approval_id"]
+        assert (second["flight_start"], second["flight_end"]) == ("2027-05-01", "2027-05-31")
+        assert again["approval_id"] == first["approval_id"]
+        assert again["flight_start"] == "2027-03-10"
+
+    async def test_omitted_dates_match_an_approval_for_todays_explicit_dates(
+        self, template_client, storage
+    ):
+        settings = _settings(approval_required_above_value=1000)
+        dated = {**TEMPLATE_BODY, "flight_start": "2027-03-10", "flight_end": "2027-04-09"}
+        with _frozen_utc(datetime(2027, 3, 10, 12, 0)):
+            held = (await _template_rest(template_client, storage, settings, dated)).json()
+            await ApprovalGate(storage).submit_decision(held["approval_id"], "approve", "operator")
+            booked = await _template_rest(template_client, storage, settings)
+
+        assert booked.status_code == 201, booked.text
+        assert _deals(storage) == [f"deal:{booked.json()['deal_id']}"]
+        assert storage._store[f"approval:{held['approval_id']}"]["status"] == "consumed"
+
     @pytest.mark.parametrize(
         "approved_body, resubmitted_body",
         [

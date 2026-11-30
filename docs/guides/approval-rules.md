@@ -237,10 +237,18 @@ Every path that books a deal applies the same gate:
   request omits `flight_start` or `flight_end`, the dates are resolved (today
   in UTC, for 30 days) when the approval is raised, stored in its `terms` and
   returned in the 202 body. A re-submit that still omits them books those
-  approved dates, even on a later UTC day. Explicit dates are part of the
-  request as sent, so a re-submit that adds or changes one raises a new
-  request (202), even when it repeats the approved date. `buyer` is the pricing key, so another key with
+  approved dates, even on a later UTC day. A re-submit that sends the
+  dates of a pending or approved request, for example copied from the 202
+  body, is the same request: it waits on or books under that approval and
+  does not raise a second one. A re-submit that changes a date raises a new
+  request (202). `buyer` is the pricing key, so another key with
   the same identity (or another public-tier key) re-submits the same request.
+
+  One approval books one deal. A second deal on identical terms needs a new
+  request and a new approval, raised only after the first one has booked;
+  its `context.repeat_of` holds the `approval_id` and `deal_id` of the
+  booking it repeats, so an operator can reject a retry and approve an
+  intended second deal.
 
 Concurrent bookings of one quote (for example several buyer re-submits after
 an approval) mint exactly one deal; the others get a 409

@@ -399,22 +399,59 @@ async def _apply_booking_gate(
     return approval.approval_id, None
 
 
-async def _live_approval_terms(storage: Any, index_key: str) -> Optional[dict[str, Any]]:
-    """Terms of the pending or approved request under ``index_key``, if any."""
+def _template_fingerprint(base_terms: dict[str, Any], flight_start: Any, flight_end: Any) -> str:
+    request_terms = {**base_terms, "flight_start": flight_start, "flight_end": flight_end}
+    return hashlib.sha256(
+        json.dumps(request_terms, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:32]
+
+
+async def _resolve_template_approval(
+    storage: Any,
+    base_terms: dict[str, Any],
+    sent: tuple[Optional[str], Optional[str]],
+    default: tuple[str, str],
+) -> tuple[str, str, str, Optional[dict[str, Any]]]:
+    """Pick the approval a from-template booking request belongs to.
+
+    ``base_terms`` are the priced terms without dates; ``sent`` are the
+    flight dates as sent and ``default`` the dates an omitted one resolves
+    to today. The request is indexed by its terms with the dates as sent,
+    but it also matches a live (pending or approved) approval raised from
+    the same terms with fewer dates sent, or with today's default dates
+    sent explicitly, when every date it sends equals that approval's
+    resolved date. So a buyer that copies the dates from the 202 body
+    re-submits the same request instead of raising a second approval.
+
+    Returns ``(fingerprint, flight_start, flight_end)``.
+    """
     from ..events.approval import ApprovalGate
     from ..events.models import ApprovalStatus
 
-    approval_id = await storage.get(index_key)
-    if not isinstance(approval_id, str):
-        return None
-    approval = await ApprovalGate(storage).get_request(approval_id)
-    if approval is None or approval.status not in (
-        ApprovalStatus.PENDING,
-        ApprovalStatus.APPROVED,
-    ):
-        return None
-    terms = approval.context.get("terms")
-    return terms if isinstance(terms, dict) else None
+    gate = ApprovalGate(storage)
+    resolved = (sent[0] or default[0], sent[1] or default[1])
+    starts = [sent[0], None] if sent[0] else [None, default[0]]
+    ends = [sent[1], None] if sent[1] else [None, default[1]]
+    for start in starts:
+        for end in ends:
+            fingerprint = _template_fingerprint(base_terms, start, end)
+            approval_id = await storage.get(f"approval_index:template_booking:{fingerprint}")
+            approval = await gate.get_request(approval_id) if isinstance(approval_id, str) else None
+            if approval is None or approval.status not in (
+                ApprovalStatus.PENDING,
+                ApprovalStatus.APPROVED,
+            ):
+                continue
+            terms = approval.context.get("terms") or {}
+            dates = (terms.get("flight_start"), terms.get("flight_end"))
+            if all(s is None or s == d for s, d in zip(sent, dates)):
+                return fingerprint, dates[0] or resolved[0], dates[1] or resolved[1]
+    return _template_fingerprint(base_terms, *sent), resolved[0], resolved[1]
+
+
+def _template_booked_key(base_terms: dict[str, Any], flight_start: str, flight_end: str) -> str:
+    """Key recording the approved booking of these exact resolved terms."""
+    return f"template_booked:{_template_fingerprint(base_terms, flight_start, flight_end)}"
 
 
 async def _consume_approval(storage: Any, approval: Any, deal_id: str) -> None:
@@ -981,43 +1018,48 @@ async def create_deal_from_template(
     # request itself (buyer, product, deal type, CPM, volume, and the flight
     # dates as sent), so the buyer re-submitting the same request after
     # approval books it. Omitted dates are resolved when the approval is
-    # raised and stored in its terms; a re-submit that still omits them
-    # books those approved dates, not the dates of the day it arrives.
+    # raised and stored in its terms; a re-submit that still omits them, or
+    # sends exactly those dates, books the approved dates
+    # (_resolve_template_approval).
     approved = None
+    booked_key = None
     gross_value = final_cpm * (request.impressions or 0) / 1000.0
     if _booking_approval_required(gross_value, proposal_led=False):
-        request_terms = {
+        base_terms = {
             "buyer": buyer_context.get_pricing_key(),
             "product_id": request.product_id,
             "deal_type": deal_type_str,
             "final_cpm": final_cpm,
             "impressions": request.impressions,
-            "flight_start": request.flight_start,
-            "flight_end": request.flight_end,
         }
-        fingerprint = hashlib.sha256(
-            json.dumps(request_terms, sort_keys=True, default=str).encode("utf-8")
-        ).hexdigest()[:32]
-        index_key = f"approval_index:template_booking:{fingerprint}"
-        async with _booking_lock(f"template:{fingerprint}"):
-            if not (request.flight_start and request.flight_end):
-                live = await _live_approval_terms(storage, index_key)
-                if live is not None:
-                    flight_start = request.flight_start or live.get("flight_start") or flight_start
-                    flight_end = request.flight_end or live.get("flight_end") or flight_end
-            terms = {**request_terms, "flight_start": flight_start, "flight_end": flight_end}
+        async with _booking_lock(f"template:{_template_fingerprint(base_terms, None, None)}"):
+            fingerprint, flight_start, flight_end = await _resolve_template_approval(
+                storage,
+                base_terms,
+                (request.flight_start, request.flight_end),
+                (flight_start, flight_end),
+            )
+            terms = {**base_terms, "flight_start": flight_start, "flight_end": flight_end}
+            booked_key = _template_booked_key(base_terms, flight_start, flight_end)
+            context = {
+                "quote_id": None,
+                "product_id": request.product_id,
+                "deal_type": deal_type_str,
+                "buyer_tier": buyer_context.effective_tier.value,
+                "gross_value": round(gross_value, 2),
+            }
+            # Identical terms already booked under an earlier approval: a
+            # fresh approval names that booking, so an operator can tell a
+            # retry from an intended second deal.
+            previous = await storage.get(booked_key)
+            if isinstance(previous, dict):
+                context["repeat_of"] = previous
             held_id, approved = await _apply_booking_gate(
                 storage,
-                index_key=index_key,
+                index_key=f"approval_index:template_booking:{fingerprint}",
                 flow_id=f"template-booking-{fingerprint}",
                 terms=terms,
-                context={
-                    "quote_id": None,
-                    "product_id": request.product_id,
-                    "deal_type": deal_type_str,
-                    "buyer_tier": buyer_context.effective_tier.value,
-                    "gross_value": round(gross_value, 2),
-                },
+                context=context,
                 snapshot={"template_fingerprint": fingerprint},
                 rejected_message="The seller declined to book this deal.",
             )
@@ -1075,6 +1117,8 @@ async def create_deal_from_template(
             approved.deal_id = ""
             await storage.set(f"approval:{approved.approval_id}", approved.model_dump(mode="json"))
         raise
+    if approved is not None and booked_key is not None:
+        await storage.set(booked_key, {"approval_id": approved.approval_id, "deal_id": deal_id})
     await _emit_deal_created(deal_data, source="template")
 
     return deal_data
