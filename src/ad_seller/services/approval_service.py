@@ -301,8 +301,14 @@ async def _resume_proposal_flow(request, response):
     flow = ProposalHandlingFlow()
     flow._state = ProposalState(**(snapshot or {}))
 
-    # Apply the human decision
-    if response.decision == "approve":
+    # Apply the human decision. ``approve`` accepts the recommendation as-is:
+    # for a counter recommendation that is the counter and its terms, not the
+    # buyer's original offer, so the proposal stays counter_pending until the
+    # buyer accepts the counter in negotiation.
+    approved_counter = response.decision == "approve" and flow.state.recommendation == "counter"
+    if approved_counter:
+        flow.state.status = ExecutionStatus.COUNTER_PENDING
+    elif response.decision == "approve":
         flow.state.accepted_proposals.append(flow.state.proposal_id)
         flow.state.status = ExecutionStatus.ACCEPTED
     elif response.decision == "reject":
@@ -321,7 +327,10 @@ async def _resume_proposal_flow(request, response):
         storage = await get_storage()
         stored = await storage.get_proposal(flow.state.proposal_id)
         if isinstance(stored, dict):
-            stored["status"] = "approved" if response.decision == "approve" else "rejected"
+            if approved_counter:
+                stored["status"] = flow.state.status.value
+            else:
+                stored["status"] = "approved" if response.decision == "approve" else "rejected"
             await storage.set_proposal(flow.state.proposal_id, stored)
 
     # Emit event for the decision
@@ -331,7 +340,11 @@ async def _resume_proposal_flow(request, response):
         "counter": EventType.PROPOSAL_COUNTERED,
     }
     await emit_event(
-        event_type=event_map.get(response.decision, EventType.PROPOSAL_REJECTED),
+        event_type=(
+            EventType.PROPOSAL_COUNTERED
+            if approved_counter
+            else event_map.get(response.decision, EventType.PROPOSAL_REJECTED)
+        ),
         flow_id=flow.state.flow_id,
         flow_type="proposal_handling",
         proposal_id=flow.state.proposal_id,
