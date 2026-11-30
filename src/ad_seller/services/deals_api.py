@@ -134,6 +134,21 @@ def verified_deal_allow_lists(buyer_context: Any) -> tuple[list[str], list[str]]
     return list(dict.fromkeys(seats)), list(dict.fromkeys(domains))
 
 
+def stored_deal_allow_lists(deal: Optional[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """``(wseat, wadomain)`` a stored deal was booked with, whichever path wrote it.
+
+    Quote booking and proposal deal generation keep them in ``openrtb_params``;
+    curated and migrated deals keep top-level ``buyer_seat_ids`` /
+    ``advertiser_domains``. Top-level lists win when set.
+    """
+    deal = deal or {}
+    params = deal.get("openrtb_params")
+    params = params if isinstance(params, dict) else {}
+    seats = deal.get("buyer_seat_ids") or params.get("wseat") or []
+    domains = deal.get("advertiser_domains") or params.get("wadomain") or []
+    return list(seats), list(domains)
+
+
 # =============================================================================
 # IAB Deals API v1.0 models
 # =============================================================================
@@ -246,6 +261,7 @@ class DealsAPIService:
         flight_start: Optional[str] = None,
         flight_end: Optional[str] = None,
         buyer_seat_ids: Optional[list[str]] = None,
+        advertiser_domains: Optional[list[str]] = None,
         inventory: Optional[dict[str, Any]] = None,
         seller_id: Optional[str] = None,
         seller_domain: Optional[str] = None,
@@ -264,7 +280,12 @@ class DealsAPIService:
         fixed_price = price if is_fixed else None
 
         openrtb = build_openrtb_deal_params(
-            deal_id, code, price, seat_ids=buyer_seat_ids, guaranteed_impressions=impressions
+            deal_id,
+            code,
+            price,
+            seat_ids=buyer_seat_ids,
+            advertiser_domains=advertiser_domains,
+            guaranteed_impressions=impressions,
         )
 
         now = datetime.now(timezone.utc).isoformat()

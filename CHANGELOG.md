@@ -97,6 +97,16 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- Booked deals carry OpenRTB `wseat` / `wadomain` from the booking key's
+  verified `seat_id`, `seat_ids` and `advertiser_domains` (new optional
+  API key fields) instead of always going out open to any seat. Push to
+  buyers, SSP distribution and migration now read those stored lists
+  (top-level `buyer_seat_ids` / `advertiser_domains`, else
+  `openrtb_params`), so a restricted deal stays restricted; a request's
+  `buyer_seat_ids` still overrides the seats. SSP create requests have no
+  advertiser-domain field, so `wadomain` is not sent there. Deals from
+  `POST /api/v1/deals/from-template` and `POST /api/v1/deals/bulk` don't
+  stamp the lists yet and stay open.
 - CSV/S3 inventory now keeps the `inventory_type` declared in the row
   instead of guessing it from the name, ad formats or sizes. Rows that
   declare `ctv` were being served as `display`, and `linear`,
