@@ -48,6 +48,9 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   `below_floor_price` before any deal is created, including proposals
   approved before the counter fix above. A product no longer in the
   catalog returns 409 `product_unavailable`.
+- The legacy `POST /deals` response, the deal cached on the proposal and
+  the `deal.registered` payload now carry `product_id`, `flight_start` and
+  `flight_end`.
 - Index Exchange SSP connector rewritten against the real `/v3/deals` API
   (create, get, list, update, clone, troubleshoot, seat-ID to DSP
   resolution). Seat IDs that resolve to several DSPs pause for operator

@@ -81,6 +81,9 @@ async def generate_deal(
         pricing_model=result["pricing_model"],
         openrtb_params=result["openrtb_params"],
         activation_instructions=result["activation_instructions"],
+        product_id=result.get("product_id"),
+        flight_start=result.get("flight_start"),
+        flight_end=result.get("flight_end"),
     )
 
 

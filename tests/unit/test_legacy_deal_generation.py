@@ -535,3 +535,37 @@ async def test_product_missing_from_the_catalog_is_409(storage):
     resp = await _post(storage)
     assert resp.status_code == 409
     assert resp.json()["detail"]["error"] == "product_unavailable"
+
+
+async def test_deal_outputs_name_the_product_and_flight(storage):
+    storage._store["proposal:prop-1"] = _proposal()
+    record = MagicMock(identity=OWNER, key_id="key-a")
+    app.dependency_overrides[_get_optional_api_key_record] = lambda: record
+    try:
+        with (
+            patch("ad_seller.storage.factory.get_storage", return_value=storage),
+            patch(
+                "ad_seller.interfaces.api.deps.get_product_catalog",
+                new=AsyncMock(return_value=_catalog()),
+            ),
+            patch(
+                "ad_seller.flows.deal_generation_flow.DealGenerationFlow._od_register_deal",
+                new=AsyncMock(),
+            ),
+            patch("ad_seller.flows.deal_generation_flow.emit_event", new=AsyncMock()) as emitted,
+        ):
+            async with httpx.AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as c:
+                resp = await c.post("/deals", json={"proposal_id": "prop-1"})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert resp.status_code == 200, resp.text
+    terms = {"product_id": "ctv-premium", "flight_start": "2027-03-01", "flight_end": "2027-03-31"}
+    body = resp.json()
+    assert {k: body[k] for k in terms} == terms
+    cached = storage._store["proposal:prop-1"]["deal"]
+    assert {k: cached[k] for k in terms} == terms
+    payload = emitted.await_args.kwargs["payload"]
+    assert {k: payload[k] for k in terms} == terms

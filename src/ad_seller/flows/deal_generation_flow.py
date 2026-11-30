@@ -208,6 +208,9 @@ class DealGenerationFlow(Flow[DealGenerationState]):
             payload={
                 "deal_type": self.state.deal_output.deal_type.value,
                 "price": self.state.deal_output.price,
+                "product_id": self.state.deal_output.product_id,
+                "flight_start": self.state.deal_output.flight_start,
+                "flight_end": self.state.deal_output.flight_end,
             },
         )
 
@@ -262,6 +265,9 @@ class DealGenerationFlow(Flow[DealGenerationState]):
             "deal_id": self.state.deal_output.deal_id if self.state.deal_output else None,
             "deal_type": self.state.deal_output.deal_type.value if self.state.deal_output else None,
             "price": self.state.deal_output.price if self.state.deal_output else None,
+            "product_id": self.state.deal_output.product_id if self.state.deal_output else None,
+            "flight_start": self.state.deal_output.flight_start if self.state.deal_output else None,
+            "flight_end": self.state.deal_output.flight_end if self.state.deal_output else None,
             "pricing_model": "CPM",
             "openrtb_params": self.state.openrtb_deal_params,
             "activation_instructions": {
