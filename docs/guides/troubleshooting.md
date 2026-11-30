@@ -126,7 +126,9 @@ restarted.
 **Error: `Index Exchange token request failed with HTTP 5xx` / `token request could not be sent`**
 
 The Index Exchange authentication API was unreachable or errored. The connector
-retries with a backoff of up to 60 seconds; no action is needed unless it persists.
+retries with a backoff of up to 60 seconds, covering both token refresh and token
+requests, and errors during the wait end with `next Index Exchange token renewal
+attempt in Ns`. No action is needed unless it persists.
 
 **Warning at startup: `INDEX_EXCHANGE_SERVICE_ACCOUNT_ID / INDEX_EXCHANGE_SERVICE_ACCOUNT_SECRET not set`**
 

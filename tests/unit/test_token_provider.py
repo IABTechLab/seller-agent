@@ -294,6 +294,26 @@ class TestRenewalFailureHandling:
         assert index.count("/token") == 2  # the initial login and the one failed attempt
 
     @pytest.mark.asyncio
+    async def test_failed_renewal_backs_off_refresh_as_well_as_login(self):
+        index = FakeIndex(expires_in=300)
+        clock = FakeClock()
+        provider = _provider(index, clock)
+        await provider.get_token()
+        index.refresh_status = 503
+        index.token_status = 503
+        clock.now += 250  # inside the refresh margin, before expiry
+
+        for _ in range(10):
+            assert await provider.get_token() == "access-1"
+        assert index.count("/refresh") == 1
+        assert index.count("/token") == 2  # the initial login and the one failed attempt
+
+        index.refresh_status = None
+        clock.now += 1  # backoff elapsed
+        assert await provider.get_token() == "access-2"
+        assert index.count("/refresh") == 2
+
+    @pytest.mark.asyncio
     async def test_rejected_refresh_does_not_clear_a_newer_refresh_token(self):
         class RacingProvider(RefreshingTokenProvider):
             async def _login(self):
@@ -381,7 +401,9 @@ class TestIndexExchangeLoginFailures:
 
         with pytest.raises(SSPAuthenticationError, match="HTTP 503"):
             await provider.get_token()
-        with pytest.raises(SSPAuthenticationError, match="next Index Exchange login attempt"):
+        with pytest.raises(
+            SSPAuthenticationError, match="next Index Exchange token renewal attempt"
+        ):
             await provider.get_token()
         assert index.count("/token") == 1
 

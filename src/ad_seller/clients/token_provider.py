@@ -85,8 +85,8 @@ class RefreshingTokenProvider(TokenProvider):
         self._expires_at = 0.0
         self._credentials_rejected_message: Optional[str] = None
         self._backoff_seconds = 0.0
-        self._retry_login_at = 0.0
-        self._last_login_error: Optional[SSPAuthenticationError] = None
+        self._retry_renewal_at = 0.0
+        self._last_renewal_error: Optional[SSPAuthenticationError] = None
 
     @abstractmethod
     async def _login(self) -> TokenGrant:
@@ -156,6 +156,13 @@ class RefreshingTokenProvider(TokenProvider):
 
     async def _renew(self) -> TokenGrant:
         with self._state_lock:
+            self._raise_if_credentials_rejected()
+            wait_seconds = self._retry_renewal_at - self._clock()
+            if wait_seconds > 0 and self._last_renewal_error is not None:
+                raise SSPAuthenticationError(
+                    f"{self._last_renewal_error}; next {self.provider_name} token renewal "
+                    f"attempt in {wait_seconds:.0f}s"
+                )
             refresh_token = self._refresh_token
 
         if refresh_token:
@@ -172,18 +179,9 @@ class RefreshingTokenProvider(TokenProvider):
             except SSPAuthenticationError as exc:
                 logger.info("%s token refresh failed (%s); trying a login", self.provider_name, exc)
 
-        return await self._login_with_backoff()
+        return await self._login_and_record_failure()
 
-    async def _login_with_backoff(self) -> TokenGrant:
-        with self._state_lock:
-            self._raise_if_credentials_rejected()
-            wait_seconds = self._retry_login_at - self._clock()
-            if wait_seconds > 0 and self._last_login_error is not None:
-                raise SSPAuthenticationError(
-                    f"{self._last_login_error}; next {self.provider_name} login attempt "
-                    f"in {wait_seconds:.0f}s"
-                )
-
+    async def _login_and_record_failure(self) -> TokenGrant:
         try:
             return await self._login()
         except CredentialsRejectedError as exc:
@@ -201,8 +199,8 @@ class RefreshingTokenProvider(TokenProvider):
                     max(self._backoff_seconds * 2, self._initial_backoff_seconds),
                     self._max_backoff_seconds,
                 )
-                self._retry_login_at = self._clock() + self._backoff_seconds
-                self._last_login_error = exc
+                self._retry_renewal_at = self._clock() + self._backoff_seconds
+                self._last_renewal_error = exc
             raise
 
     def _store(self, grant: TokenGrant) -> None:
@@ -213,8 +211,8 @@ class RefreshingTokenProvider(TokenProvider):
             self._refresh_at = self._clock() + grant.expires_in - margin
             self._expires_at = self._clock() + grant.expires_in
             self._backoff_seconds = 0.0
-            self._retry_login_at = 0.0
-            self._last_login_error = None
+            self._retry_renewal_at = 0.0
+            self._last_renewal_error = None
 
 
 _ProviderT = TypeVar("_ProviderT", bound=TokenProvider)
