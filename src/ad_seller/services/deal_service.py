@@ -596,7 +596,11 @@ async def _blocking_approval_status(storage: Any, proposal: dict[str, Any]) -> O
 
 
 async def generate_deal_from_proposal(
-    proposal_id: str, buyer_context: Any, api_key_id: Optional[str] = None
+    proposal_id: str,
+    buyer_context: Any,
+    api_key_id: Optional[str] = None,
+    *,
+    catalog: dict[str, Any],
 ) -> dict[str, Any]:
     """Generate a deal from a stored, accepted proposal (legacy ``POST /deals``).
 
@@ -614,17 +618,52 @@ async def generate_deal_from_proposal(
       negotiation): 409 ``proposal_not_accepted``. A pending, timed-out or
       rejected approval wins over an accepted negotiation.
 
+    - Priced below the product's ``floor_cpm`` in ``catalog`` (the floor the
+      proposal evaluation uses): 422 ``below_floor_price``, without the
+      floor. A product no longer in the catalog is 409 ``product_unavailable``.
+
     The deal carries the proposal's terms; an accepted negotiation's agreed
     price replaces the proposed price. A repeat call, including a concurrent
     one, returns the deal already generated for the proposal.
     """
     lock = _proposal_deal_locks.setdefault(proposal_id, asyncio.Lock())
     async with lock:
-        return await _generate_deal_from_proposal_locked(proposal_id, buyer_context, api_key_id)
+        return await _generate_deal_from_proposal_locked(
+            proposal_id, buyer_context, api_key_id, catalog
+        )
+
+
+def _refuse_below_floor(proposal: dict[str, Any], price: Any, catalog: dict[str, Any]) -> None:
+    """Refuse a legacy deal priced below the product's floor, before it is minted."""
+    product_id = proposal.get("product_id")
+    product = (catalog.get("products") or {}).get(product_id)
+    if product is None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "product_unavailable",
+                "message": f"Product '{product_id}' is not in the seller's catalog.",
+            },
+        )
+    floor = getattr(product, "floor_cpm", None)
+    if floor is not None and (price is None or float(price) < float(floor)):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "below_floor_price",
+                "message": (
+                    f"Proposal '{proposal.get('proposal_id')}' is priced below the seller's "
+                    "minimum for this product. Accept the seller's counter or negotiate a price."
+                ),
+            },
+        )
 
 
 async def _generate_deal_from_proposal_locked(
-    proposal_id: str, buyer_context: Any, api_key_id: Optional[str]
+    proposal_id: str,
+    buyer_context: Any,
+    api_key_id: Optional[str],
+    catalog: dict[str, Any],
 ) -> dict[str, Any]:
     from ..flows import DealGenerationFlow
     from ..storage.factory import get_storage
@@ -707,6 +746,8 @@ async def _generate_deal_from_proposal_locked(
                 ),
             },
         )
+
+    _refuse_below_floor(proposal, price, catalog)
 
     flow = DealGenerationFlow()
     result = flow.generate_deal(

@@ -63,11 +63,15 @@ async def generate_deal(
 
     Requires an API key. The proposal must exist (404), be accepted or
     approved, and belong to the calling key's buyer (409 otherwise); the
-    deal carries the proposal's own terms.
+    deal carries the proposal's own terms, and a price below the product's
+    floor is refused (422) before the deal is created.
     """
     buyer_context = deps._build_buyer_context(api_key_record=api_key_record)
     result = await deal_service.generate_deal_from_proposal(
-        request.proposal_id, buyer_context, api_key_id=api_key_record.key_id
+        request.proposal_id,
+        buyer_context,
+        api_key_id=api_key_record.key_id,
+        catalog=await deps.get_product_catalog(),
     )
 
     return DealResponse(

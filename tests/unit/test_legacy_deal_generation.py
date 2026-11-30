@@ -58,12 +58,22 @@ def storage():
     return s
 
 
-async def _post(storage, identity=OWNER, proposal_id="prop-1", key_id="key-a"):
+def _catalog(floor_cpm=10.0):
+    from types import SimpleNamespace
+
+    return {"products": {"ctv-premium": SimpleNamespace(floor_cpm=floor_cpm)}}
+
+
+async def _post(storage, identity=OWNER, proposal_id="prop-1", key_id="key-a", floor_cpm=10.0):
     record = MagicMock(identity=identity, key_id=key_id) if identity else None
     app.dependency_overrides[_get_optional_api_key_record] = lambda: record
     try:
         with (
             patch("ad_seller.storage.factory.get_storage", return_value=storage),
+            patch(
+                "ad_seller.interfaces.api.deps.get_product_catalog",
+                new=AsyncMock(return_value=_catalog(floor_cpm)),
+            ),
             patch(
                 "ad_seller.flows.deal_generation_flow.DealGenerationFlow._od_register_deal",
                 new=AsyncMock(),
@@ -354,6 +364,10 @@ async def test_concurrent_calls_mint_one_deal(storage):
         with (
             patch("ad_seller.storage.factory.get_storage", return_value=storage),
             patch(
+                "ad_seller.interfaces.api.deps.get_product_catalog",
+                new=AsyncMock(return_value=_catalog()),
+            ),
+            patch(
                 "ad_seller.flows.deal_generation_flow.DealGenerationFlow._od_register_deal",
                 new=AsyncMock(),
             ),
@@ -449,14 +463,14 @@ async def test_approving_a_counter_recommendation_keeps_the_counter(storage):
     assert storage._store["proposal:prop-1"]["status"] == "counter_pending"
     assert emitted.await_args.kwargs["event_type"].value == "proposal.countered"
 
-    refused = await _post(storage)
+    refused = await _post(storage, floor_cpm=27.2)
     assert refused.status_code == 409
     assert refused.json()["detail"]["error"] == "proposal_not_accepted"
     assert "deal" not in storage._store["proposal:prop-1"]
 
     # The buyer accepts the counter in negotiation: the deal books at 27.20.
     storage._store["negotiation:prop-1"]["status"] = "accepted"
-    booked = await _post(storage)
+    booked = await _post(storage, floor_cpm=27.2)
     assert booked.status_code == 200, booked.text
     assert booked.json()["price"] == 27.2
     assert booked.json()["openrtb_params"]["bidfloor"] == 27.2
@@ -481,3 +495,43 @@ async def test_approving_an_accept_recommendation_still_accepts(storage):
 
     assert result["status"] == "accepted"
     assert storage._store["proposal:prop-1"]["status"] == "approved"
+
+
+@pytest.mark.parametrize("status", ["accepted", "approved"])
+async def test_price_below_the_floor_is_refused_before_a_deal_is_created(storage, status):
+    # For example a counter recommendation approved before approve kept the counter.
+    storage._store["proposal:prop-1"] = _proposal(status=status, price=25.0)
+
+    resp = await _post(storage, floor_cpm=27.2)
+
+    assert resp.status_code == 422, resp.text
+    detail = resp.json()["detail"]
+    assert detail["error"] == "below_floor_price"
+    assert "27.2" not in str(detail)
+    assert "deal" not in storage._store["proposal:prop-1"]
+
+
+async def test_negotiated_price_below_the_floor_is_refused(storage):
+    storage._store["proposal:prop-1"] = _proposal(status="counter_pending", price=25.0)
+    storage._store["negotiation:prop-1"] = {
+        "status": "accepted",
+        "rounds": [{"buyer_price": 25.0, "seller_price": 26.0}],
+    }
+
+    resp = await _post(storage, floor_cpm=27.2)
+
+    assert resp.status_code == 422
+    assert "deal" not in storage._store["proposal:prop-1"]
+
+
+async def test_price_at_the_floor_books(storage):
+    storage._store["proposal:prop-1"] = _proposal(price=27.2)
+    resp = await _post(storage, floor_cpm=27.2)
+    assert resp.status_code == 200, resp.text
+
+
+async def test_product_missing_from_the_catalog_is_409(storage):
+    storage._store["proposal:prop-1"] = _proposal(product_id="retired-product")
+    resp = await _post(storage)
+    assert resp.status_code == 409
+    assert resp.json()["detail"]["error"] == "product_unavailable"

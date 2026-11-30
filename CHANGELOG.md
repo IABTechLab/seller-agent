@@ -43,6 +43,11 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   `proposal.countered` is emitted. It used to accept the buyer's original
   offer, so legacy `POST /deals` could book a below-floor price. The
   proposal books once the buyer accepts the counter in negotiation.
+- Legacy `POST /deals` refuses a proposal priced below the product's
+  `floor_cpm` (the floor the proposal evaluation uses) with 422
+  `below_floor_price` before any deal is created, including proposals
+  approved before the counter fix above. A product no longer in the
+  catalog returns 409 `product_unavailable`.
 - Index Exchange SSP connector rewritten against the real `/v3/deals` API
   (create, get, list, update, clone, troubleshoot, seat-ID to DSP
   resolution). Seat IDs that resolve to several DSPs pause for operator
