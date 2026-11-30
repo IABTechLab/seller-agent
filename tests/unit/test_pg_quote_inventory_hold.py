@@ -550,3 +550,53 @@ async def test_mcp_quote_and_anonymous_bulk_do_not_disclose_remaining_capacity(s
     error = bulk.json()["results"][0]["error"]
     assert error.startswith("insufficient_avails")
     assert "2,000,000" not in error
+
+
+async def _cancel(storage, deal_id, **kw):
+    return await _post(
+        storage,
+        "/api/v1/deals/bulk",
+        {"operations": [{"action": "cancel", "deal_id": deal_id}]},
+        **kw,
+    )
+
+
+async def test_cancelling_a_template_deal_releases_its_capacity(storage):
+    deal_id = (await _from_template(storage, 4_000_000)).json()["deal_id"]
+    assert (await _quote(storage, 2_000_000)).status_code == 409
+
+    result = (await _cancel(storage, deal_id)).json()["results"][0]
+
+    assert result["success"], result
+    assert deal_id not in storage._store[HOLD_KEY]
+    assert (await _quote(storage, 4_000_000)).status_code == 200
+
+
+async def test_cancelling_a_quote_booked_deal_releases_its_capacity(storage):
+    quote_id = (await _quote(storage, 4_000_000)).json()["quote"]["quote_id"]
+    deal_id = (await _book(storage, quote_id)).json()["deal"]["deal_id"]
+
+    assert (await _cancel(storage, deal_id)).json()["results"][0]["success"]
+
+    assert quote_id not in storage._store[HOLD_KEY]
+    assert (await _quote(storage, CAPACITY, key_id="key-b")).status_code == 200
+
+
+async def test_deprecating_a_deal_releases_its_capacity(storage):
+    deal_id = (await _from_template(storage, 4_000_000)).json()["deal_id"]
+
+    resp = await _post(storage, f"/api/v1/deals/{deal_id}/deprecate", {"reason": "sunset"})
+
+    assert resp.status_code == 200, resp.text
+    assert deal_id not in storage._store[HOLD_KEY]
+    assert (await _from_template(storage, 4_000_000)).status_code == 201
+
+
+async def test_cancelling_a_non_pg_deal_leaves_the_ledger_alone(storage):
+    kept = (await _from_template(storage, 3_000_000)).json()["deal_id"]
+    quote_id = (await _quote(storage, 1_000_000, deal_type="PD")).json()["quote"]["quote_id"]
+    deal_id = (await _book(storage, quote_id)).json()["deal"]["deal_id"]
+
+    assert (await _cancel(storage, deal_id)).json()["results"][0]["success"]
+
+    assert set(storage._store[HOLD_KEY]) == {kept}

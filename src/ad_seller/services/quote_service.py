@@ -395,6 +395,42 @@ async def commit_pg_booking(
     )
 
 
+def pg_ledger_entry(deal: dict[str, Any]) -> Optional[tuple[str, str]]:
+    """``(product_id, entry_id)`` under which a stored deal's PG volume is booked.
+
+    A deal booked from a quote (``POST /api/v1/deals``, bulk create) is
+    recorded under its quote id; one booked without a quote (from-template,
+    curated, migrated) under its deal id. ``None`` when the deal names no
+    product.
+    """
+    product_id = deal.get("product_id") or (deal.get("product") or {}).get("product_id")
+    entry_id = deal.get("quote_id") or deal.get("deal_id")
+    if not product_id or not entry_id:
+        return None
+    return product_id, entry_id
+
+
+async def release_pg_booking(storage: Any, deal: dict[str, Any]) -> None:
+    """Return a cancelled, deprecated or replaced deal's PG volume to capacity.
+
+    Removes the deal's ledger entry (``pg_ledger_entry``), if any. Releasing
+    a deal with no entry (not PG, uncapped product, or already released) is
+    a no-op.
+    """
+    ref = pg_ledger_entry(deal)
+    if ref is None:
+        return
+    product_id, entry_id = ref
+    key = _inventory_hold_key(product_id)
+    async with _ledger_lock(product_id):
+        ledger = await storage.get(key)
+        if not isinstance(ledger, dict) or entry_id not in ledger:
+            return
+        ledger = _active_holds(ledger, datetime.utcnow())
+        ledger.pop(entry_id, None)
+        await storage.set(key, ledger)
+
+
 async def create_quote(
     request: Any,
     buyer_context: Any,

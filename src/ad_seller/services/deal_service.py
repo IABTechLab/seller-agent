@@ -803,10 +803,11 @@ async def bulk_deal_operations(
     volume through the same ledger as ``book_deal`` (``catalog`` is used to
     re-check capacity when the quote holds none; the exact remaining volume
     is reported only when ``disclose_remaining``, for an API-keyed caller).
+    A cancel returns the deal's PG volume to capacity.
     """
     from ..models.quotes import DealBookingStatus, QuoteStatus
     from ..storage.factory import get_storage
-    from .quote_service import commit_pg_hold
+    from .quote_service import commit_pg_hold, release_pg_booking
 
     storage = await get_storage()
     results: list[dict[str, Any]] = []
@@ -906,6 +907,7 @@ async def bulk_deal_operations(
                 deal["cancelled_at"] = datetime.utcnow().isoformat() + "Z"
                 deal["cancel_reason"] = op.notes or "Cancelled via bulk operation"
                 await storage.set_deal(op.deal_id, deal)
+                await release_pg_booking(storage, deal)
 
                 results.append(_result(i, "cancel", True, deal_id=op.deal_id))
 
@@ -1760,6 +1762,10 @@ async def deprecate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         deal["replacement_deal_id"] = request.replacement_deal_id
 
     await storage.set_deal(deal_id, deal)
+    # A deprecated deal no longer delivers: its PG volume returns to capacity.
+    from .quote_service import release_pg_booking
+
+    await release_pg_booking(storage, deal)
 
     return {
         "deal_id": deal_id,
