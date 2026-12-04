@@ -130,6 +130,11 @@ class DealResponse(BaseModel):
     pricing_model: str
     openrtb_params: dict[str, Any]
     activation_instructions: dict[str, str]
+    # The proposal terms the deal was built from (None on a deal generated
+    # before they were returned).
+    product_id: Optional[str] = None
+    flight_start: Optional[str] = None
+    flight_end: Optional[str] = None
 
 
 class DiscoveryRequest(BaseModel):
