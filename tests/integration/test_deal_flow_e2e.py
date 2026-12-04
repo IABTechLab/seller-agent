@@ -7,6 +7,8 @@ Tests the key flow components with mocked external dependencies:
 - Approval gate integration
 """
 
+from datetime import datetime
+
 import ad_seller.flows.deal_request_flow as deal_request_flow_module
 from ad_seller.models.buyer_identity import BuyerContext, BuyerIdentity
 from ad_seller.models.core import DealType, PricingModel
@@ -181,6 +183,21 @@ class TestDealRequestFlowE2E:
 
         assert result["deal"] is not None
         assert result["deal"]["deal_type"] == DealType.PROGRAMMATIC_GUARANTEED.value
+
+    async def test_flight_end_rolls_over_year_end(self, monkeypatch):
+        class FrozenDatetime(datetime):
+            @classmethod
+            def utcnow(cls):
+                return cls(2026, 12, 15)
+
+        monkeypatch.setattr(deal_request_flow_module, "datetime", FrozenDatetime)
+        identity = BuyerIdentity(agency_id="ag-001", agency_name="Test Agency")
+        ctx = BuyerContext(identity=identity, is_authenticated=True)
+
+        result = await self._run_steps("I want to create a CTV deal", buyer_context=ctx)
+
+        assert result["deal"]["flight_start"] == "2026-12-15"
+        assert result["deal"]["flight_end"] == "2027-01-14"
 
 
 # ============================================================================
