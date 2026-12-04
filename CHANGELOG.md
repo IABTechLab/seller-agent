@@ -26,6 +26,31 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Changed
 
+- Legacy `POST /deals` builds the deal from the caller's own accepted
+  proposal instead of hardcoded demo terms (#128). **Breaking:** it now
+  requires an API key (401 otherwise) and books only proposals submitted by
+  that same key (`key_id`; 409 `proposal_not_bookable`), so proposals
+  submitted without a key can't use it. A pending, timed-out or rejected
+  `proposal_decision` approval returns 409 `proposal_not_accepted` even
+  after an accepted negotiation. **Upgrade:** proposals stored before this
+  release carry no owner and return 409 `proposal_owner_unknown` for every
+  key, operator keys included; buyers resubmit them with `POST /proposals`.
+  Concurrent calls for one proposal return one deal within a single worker
+  process only.
+- Approving a `proposal_decision` approval whose recommendation is
+  `counter` now applies the counter: `/resume` returns `counter_pending`
+  with the counter terms, the proposal stays `counter_pending`, and
+  `proposal.countered` is emitted. It used to accept the buyer's original
+  offer, so legacy `POST /deals` could book a below-floor price. The
+  proposal books once the buyer accepts the counter in negotiation.
+- Legacy `POST /deals` refuses a proposal priced below the product's
+  `floor_cpm` (the floor the proposal evaluation uses) with 422
+  `below_floor_price` before any deal is created, including proposals
+  approved before the counter fix above. A product no longer in the
+  catalog returns 409 `product_unavailable`.
+- The legacy `POST /deals` response, the deal cached on the proposal and
+  the `deal.registered` payload now carry `product_id`, `flight_start` and
+  `flight_end`.
 - Index Exchange SSP connector rewritten against the real `/v3/deals` API
   (create, get, list, update, clone, troubleshoot, seat-ID to DSP
   resolution). Seat IDs that resolve to several DSPs pause for operator
@@ -72,6 +97,16 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- Booked deals carry OpenRTB `wseat` / `wadomain` from the booking key's
+  verified `seat_id`, `seat_ids` and `advertiser_domains` (new optional
+  API key fields) instead of always going out open to any seat. Push to
+  buyers, SSP distribution and migration now read those stored lists
+  (top-level `buyer_seat_ids` / `advertiser_domains`, else
+  `openrtb_params`), so a restricted deal stays restricted; a request's
+  `buyer_seat_ids` still overrides the seats. SSP create requests have no
+  advertiser-domain field, so `wadomain` is not sent there. Deals from
+  `POST /api/v1/deals/from-template` and `POST /api/v1/deals/bulk` don't
+  stamp the lists yet and stay open.
 - CSV/S3 inventory now keeps the `inventory_type` declared in the row
   instead of guessing it from the name, ad formats or sizes. Rows that
   declare `ctv` were being served as `display`, and `linear`,

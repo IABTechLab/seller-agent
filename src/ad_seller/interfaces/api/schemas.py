@@ -130,6 +130,11 @@ class DealResponse(BaseModel):
     pricing_model: str
     openrtb_params: dict[str, Any]
     activation_instructions: dict[str, str]
+    # The proposal terms the deal was built from (None on a deal generated
+    # before they were returned).
+    product_id: Optional[str] = None
+    flight_start: Optional[str] = None
+    flight_end: Optional[str] = None
 
 
 class DiscoveryRequest(BaseModel):
@@ -368,6 +373,9 @@ class CreateApiKeyRequest(BaseModel):
     agency_holding_company: Optional[str] = None
     advertiser_id: Optional[str] = None
     advertiser_name: Optional[str] = None
+    # OpenRTB deal allow-lists stamped on this buyer's deals
+    seat_ids: list[str] = Field(default_factory=list)
+    advertiser_domains: list[str] = Field(default_factory=list)
     label: str = ""
     expires_in_days: Optional[int] = None
 

@@ -12,9 +12,11 @@ exactly as the endpoints raised them, and imports of storage/flows/clients
 stay function-level so existing test patch points keep working.
 """
 
+import asyncio
 import hashlib
 import logging
 import uuid
+import weakref
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
@@ -248,7 +250,7 @@ async def _resolve_accepted_negotiation(storage: Any, quote_id: str) -> Optional
     return None
 
 
-async def book_deal(request: Any) -> dict[str, Any]:
+async def book_deal(request: Any, buyer_context: Any = None) -> dict[str, Any]:
     """Book a deal from a previously issued quote (``DealBookingRequestModel``).
 
     Validates the quote, generates a Deal ID, and returns confirmed terms.
@@ -256,6 +258,9 @@ async def book_deal(request: Any) -> dict[str, Any]:
     carries an ``audience_plan``, the plan is validated against seller
     capabilities, frozen onto the deal record as ``audience_plan_snapshot``,
     and the forensic hash is logged via ``ad_seller.audience.booking``.
+
+    ``buyer_context`` is the booking caller's verified context; its seat IDs
+    and advertiser domains become the deal's OpenRTB ``wseat``/``wadomain``.
     """
     from ..models.quotes import DealBookingResponse, DealBookingStatus, QuoteStatus
     from ..storage.factory import get_storage
@@ -368,6 +373,9 @@ async def book_deal(request: Any) -> dict[str, Any]:
     deal_expires = now + timedelta(days=30)
 
     from ..models.quotes import QuotePricing, QuoteProductInfo, QuoteTerms
+    from .deals_api import build_openrtb_deal_params, verified_deal_allow_lists
+
+    wseat, wadomain = verified_deal_allow_lists(buyer_context)
 
     deal = DealBookingResponse(
         deal_id=deal_id,
@@ -384,13 +392,15 @@ async def book_deal(request: Any) -> dict[str, Any]:
             "dv360": f"In DV360, add deal {deal_id} under Inventory > My Inventory > Deals",
             "xandr": f"In Xandr, navigate to Deals and enter Deal ID: {deal_id}",
         },
-        openrtb_params={
-            "id": deal_id,
-            "bidfloor": quote["pricing"]["final_cpm"],
-            "bidfloorcur": "USD",
-            "at": 3 if quote["deal_type"] == "PA" else 1,
-            "wseat": [],
-        },
+        openrtb_params=build_openrtb_deal_params(
+            deal_id,
+            quote["deal_type"],
+            quote["pricing"]["final_cpm"],
+            currency=quote["pricing"].get("currency") or "USD",
+            guaranteed_impressions=(quote.get("terms") or {}).get("impressions"),
+            seat_ids=wseat,
+            advertiser_domains=wadomain,
+        ),
         created_at=now.isoformat() + "Z",
     )
 
@@ -554,27 +564,223 @@ async def get_deal_performance(deal_id: str) -> dict[str, Any]:
 # =============================================================================
 
 
-def generate_deal_from_proposal(proposal_id: str) -> dict[str, Any]:
-    """Generate a deal from an accepted proposal (legacy demo flow)."""
-    from ..flows import DealGenerationFlow
+_BOOKABLE_PROPOSAL_STATUSES = ("accepted", "approved")
 
+# Serializes the read-check-mint-store sequence per proposal. Process-local:
+# it does not cover several worker processes, which would need a storage-level
+# compare-and-set on the proposal's ``deal`` slot.
+_proposal_deal_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = (
+    weakref.WeakValueDictionary()
+)
+
+
+async def _blocking_approval_status(storage: Any, proposal: dict[str, Any]) -> Optional[str]:
+    """Return the approval status that bars booking ``proposal``, or None.
+
+    A ``proposal_decision`` approval that is pending, timed out or rejected
+    bars booking even when a negotiation on the proposal was accepted. An
+    operator ``counter`` decision is stored as ``rejected`` too, but it hands
+    the proposal back to negotiation, so it does not bar booking.
+    """
+    from ..events.approval import ApprovalGate
+    from ..events.models import ApprovalStatus
+
+    approval_id = proposal.get("approval_id")
+    if not approval_id:
+        # Gated proposals stored before approval_id was recorded.
+        return "pending" if proposal.get("status") == "pending_approval" else None
+
+    gate = ApprovalGate(storage)
+    request = await gate.get_request(approval_id)
+    if request is None:
+        return None
+    if request.status in (ApprovalStatus.PENDING, ApprovalStatus.TIMED_OUT):
+        return request.status.value
+    if request.status == ApprovalStatus.REJECTED:
+        response = await gate.get_response(approval_id)
+        if response is None or response.decision != "counter":
+            return request.status.value
+    return None
+
+
+async def generate_deal_from_proposal(
+    proposal_id: str,
+    buyer_context: Any,
+    api_key_id: Optional[str] = None,
+    *,
+    catalog: dict[str, Any],
+) -> dict[str, Any]:
+    """Generate a deal from a stored, accepted proposal (legacy ``POST /deals``).
+
+    - Unknown proposal: 404 ``proposal_not_found``.
+    - Not submitted by the caller's API key: 409 ``proposal_not_bookable``.
+      Ownership is the submitting key's ``key_id`` recorded at submission
+      (``buyer_key_id``); records without one fall back to the key-derived
+      pricing key (``buyer_key``). Keys get no override here, operator keys
+      included. A proposal submitted without a key has no owner and cannot
+      be turned into a deal here.
+    - Stored before ownership was recorded (none of ``buyer_key_id``,
+      ``buyer_key``, ``buyer_auth``): 409 ``proposal_owner_unknown``, for
+      every key including operator keys; the buyer resubmits the proposal.
+    - Not accepted (the proposal decision, an approval, or an accepted
+      negotiation): 409 ``proposal_not_accepted``. A pending, timed-out or
+      rejected approval wins over an accepted negotiation.
+
+    - Priced below the product's ``floor_cpm`` in ``catalog`` (the floor the
+      proposal evaluation uses): 422 ``below_floor_price``, without the
+      floor. A product no longer in the catalog is 409 ``product_unavailable``.
+
+    The deal carries the proposal's terms; an accepted negotiation's agreed
+    price replaces the proposed price. A repeat call, including a concurrent
+    one, returns the deal already generated for the proposal.
+    """
+    lock = _proposal_deal_locks.setdefault(proposal_id, asyncio.Lock())
+    async with lock:
+        return await _generate_deal_from_proposal_locked(
+            proposal_id, buyer_context, api_key_id, catalog
+        )
+
+
+def _refuse_below_floor(proposal: dict[str, Any], price: Any, catalog: dict[str, Any]) -> None:
+    """Refuse a legacy deal priced below the product's floor, before it is minted."""
+    product_id = proposal.get("product_id")
+    product = (catalog.get("products") or {}).get(product_id)
+    if product is None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "product_unavailable",
+                "message": f"Product '{product_id}' is not in the seller's catalog.",
+            },
+        )
+    floor = getattr(product, "floor_cpm", None)
+    if floor is not None and (price is None or float(price) < float(floor)):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "below_floor_price",
+                "message": (
+                    f"Proposal '{proposal.get('proposal_id')}' is priced below the seller's "
+                    "minimum for this product. Accept the seller's counter or negotiate a price."
+                ),
+            },
+        )
+
+
+async def _generate_deal_from_proposal_locked(
+    proposal_id: str,
+    buyer_context: Any,
+    api_key_id: Optional[str],
+    catalog: dict[str, Any],
+) -> dict[str, Any]:
+    from ..flows import DealGenerationFlow
+    from ..storage.factory import get_storage
+
+    storage = await get_storage()
+    proposal = await storage.get_proposal(proposal_id)
+    if not isinstance(proposal, dict):
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "error": "proposal_not_found",
+                "message": f"Proposal '{proposal_id}' not found.",
+            },
+        )
+
+    if not any(field in proposal for field in ("buyer_key_id", "buyer_key", "buyer_auth")):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "proposal_owner_unknown",
+                "message": (
+                    f"Proposal '{proposal_id}' was stored before the seller recorded which "
+                    "API key submitted it, so it cannot be turned into a deal. Resubmit it "
+                    "with POST /proposals."
+                ),
+            },
+        )
+
+    keyed_caller = getattr(buyer_context, "authentication_method", None) == "api_key"
+    owner_key_id = proposal.get("buyer_key_id")
+    if owner_key_id:
+        owned = keyed_caller and api_key_id is not None and api_key_id == owner_key_id
+    else:
+        owned = (
+            keyed_caller
+            and proposal.get("buyer_auth") == "api_key"
+            and proposal.get("buyer_key") == buyer_context.get_pricing_key()
+        )
+    if not owned:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "proposal_not_bookable",
+                "message": f"Proposal '{proposal_id}' was not submitted by this API key.",
+            },
+        )
+
+    if isinstance(proposal.get("deal"), dict):
+        return proposal["deal"]
+
+    approval_status = await _blocking_approval_status(storage, proposal)
+    if approval_status is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "proposal_not_accepted",
+                "message": (
+                    f"Proposal '{proposal_id}' has a '{approval_status}' approval; only "
+                    "approved proposals can be turned into deals."
+                ),
+            },
+        )
+
+    price = proposal.get("accepted_price", proposal.get("price"))
+    accepted = proposal.get("status") in _BOOKABLE_PROPOSAL_STATUSES
+    negotiation = await storage.get_negotiation(proposal_id)
+    if isinstance(negotiation, dict) and negotiation.get("status") == "accepted":
+        rounds = negotiation.get("rounds") or []
+        agreed = rounds[-1].get("seller_price") if rounds else None
+        if agreed is not None:
+            price, accepted = agreed, True
+    if not accepted:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "proposal_not_accepted",
+                "message": (
+                    f"Proposal '{proposal_id}' is '{proposal.get('status')}'; only accepted "
+                    "or approved proposals can be turned into deals."
+                ),
+            },
+        )
+
+    _refuse_below_floor(proposal, price, catalog)
+
+    from .deals_api import verified_deal_allow_lists
+
+    wseat, wadomain = verified_deal_allow_lists(buyer_context)
     flow = DealGenerationFlow()
     result = flow.generate_deal(
         proposal_id=proposal_id,
         proposal_data={
             "status": "accepted",
-            "deal_type": "preferred_deal",
-            "price": 15.0,
-            "product_id": "display",
-            "impressions": 1000000,
-            "start_date": "2026-01-01",
-            "end_date": "2026-03-31",
+            "deal_type": proposal.get("deal_type"),
+            "price": price,
+            "product_id": proposal.get("product_id"),
+            "impressions": proposal.get("impressions"),
+            "start_date": proposal.get("start_date"),
+            "end_date": proposal.get("end_date"),
+            "buyer_id": proposal.get("buyer_id") or "",
+            "wseat": wseat,
+            "wadomain": wadomain,
         },
     )
 
     if not result.get("deal_id"):
         raise HTTPException(status_code=400, detail="Failed to generate deal")
 
+    await storage.set_proposal(proposal_id, {**proposal, "deal": result})
     return result
 
 
@@ -1006,10 +1212,23 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
         }
     else:
         # Generic format
+        from .deals_api import with_derived_auction_type
+
+        deals = [
+            {
+                **d,
+                "openrtb_params": with_derived_auction_type(
+                    d["openrtb_params"], d.get("deal_type")
+                ),
+            }
+            if d.get("openrtb_params")
+            else d
+            for d in all_deals
+        ]
         return {
             "format": "generic",
-            "deals": all_deals,
-            "count": len(all_deals),
+            "deals": deals,
+            "count": len(deals),
         }
 
 
@@ -1022,7 +1241,7 @@ async def push_deal_to_buyers(request: Any) -> dict[str, Any]:
     """Push a deal to one or more buyer endpoints via IAB Deals API v1.0."""
     from ..config import get_settings
     from ..storage.factory import get_storage
-    from .deals_api import DealsAPIService
+    from .deals_api import DealsAPIService, stored_deal_allow_lists
 
     settings = get_settings()
     service = DealsAPIService()
@@ -1033,12 +1252,21 @@ async def push_deal_to_buyers(request: Any) -> dict[str, Any]:
 
     # Build IAB Deal object
     deal_type = request.deal_type or (stored_deal or {}).get("deal_type", "PD")
+    if _normalize_deal_type_code(str(deal_type)) is None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "invalid_deal_type",
+                "message": f"Deal type must be one of: PG, PD, PA. Got: {deal_type}",
+            },
+        )
     price = (
         request.price
         or (stored_deal or {}).get("actual_price_cpm")
         or (stored_deal or {}).get("pricing", {}).get("final_cpm", 0)
     )
 
+    stored_seats, stored_domains = stored_deal_allow_lists(stored_deal)
     deal_obj = service.build_deal_object(
         deal_id=request.deal_id,
         deal_type=deal_type,
@@ -1047,7 +1275,8 @@ async def push_deal_to_buyers(request: Any) -> dict[str, Any]:
         impressions=request.impressions or (stored_deal or {}).get("impressions"),
         flight_start=request.flight_start or (stored_deal or {}).get("flight_start"),
         flight_end=request.flight_end or (stored_deal or {}).get("flight_end"),
-        buyer_seat_ids=request.buyer_seat_ids or (stored_deal or {}).get("buyer_seat_ids", []),
+        buyer_seat_ids=request.buyer_seat_ids or stored_seats,
+        advertiser_domains=stored_domains,
         seller_id=getattr(settings, "seller_organization_id", None),
         seller_domain=getattr(settings, "seller_domain", None),
     )
@@ -1186,6 +1415,7 @@ async def distribute_deal_via_ssp(request: Any) -> dict[str, Any]:
     from ..clients.ssp_base import SSPDealCreateRequest, SSPDealOutcomeUnknownError, SSPDealType
     from ..clients.ssp_factory import build_ssp_registry
     from ..storage.factory import get_storage
+    from .deals_api import stored_deal_allow_lists
 
     ssp_registry = build_ssp_registry()
     sync_registry = build_deal_sync_registry()
@@ -1253,7 +1483,7 @@ async def distribute_deal_via_ssp(request: Any) -> dict[str, Any]:
         name=request.name,
         advertiser=request.advertiser,
         cpm=request.cpm,
-        buyer_seat_ids=request.buyer_seat_ids or (stored_deal or {}).get("buyer_seat_ids", []),
+        buyer_seat_ids=request.buyer_seat_ids or stored_deal_allow_lists(stored_deal)[0],
         account_id=getattr(request, "account_id", None) or (stored_deal or {}).get("account_id"),
         start_date=request.start_date or (stored_deal or {}).get("flight_start"),
         end_date=request.end_date or (stored_deal or {}).get("flight_end"),
@@ -1604,6 +1834,7 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
 async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
     """Migrate (replace) an existing deal with a new one, keeping lineage."""
     from ..storage.factory import get_storage
+    from .deals_api import stored_deal_allow_lists
 
     storage = await get_storage()
 
@@ -1635,6 +1866,7 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
     # Build new deal from old deal + overrides
     now = datetime.utcnow()
     new_deal_id = f"DEMO-{uuid.uuid4().hex[:12].upper()}"
+    old_seats, old_domains = stored_deal_allow_lists(old_deal)
 
     new_deal = {
         "deal_id": new_deal_id,
@@ -1652,7 +1884,8 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         "flight_end": request.flight_end
         or old_deal.get("flight_end")
         or (now + timedelta(days=30)).strftime("%Y-%m-%d"),
-        "buyer_seat_ids": request.buyer_seat_ids or old_deal.get("buyer_seat_ids", []),
+        "buyer_seat_ids": request.buyer_seat_ids or old_seats,
+        "advertiser_domains": old_domains,
         # Lineage
         "parent_deal_id": deal_id,
         "migration_reason": request.reason,
