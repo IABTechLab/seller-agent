@@ -9,6 +9,8 @@ Tests the key flow components with mocked external dependencies:
 
 from datetime import datetime
 
+import pytest
+
 import ad_seller.flows.deal_request_flow as deal_request_flow_module
 from ad_seller.models.buyer_identity import BuyerContext, BuyerIdentity
 from ad_seller.models.core import DealType, PricingModel
@@ -151,9 +153,15 @@ class TestDealRequestFlowE2E:
         assert result["status"] in ("completed", "deal_created")
         assert result["deal"] is not None
         deal = result["deal"]
-        assert deal["product_id"] == "ctv"
+        # A real catalog CTV product, booked through the quote -> deal
+        # services: the deal is stored and can be fetched by its ID.
+        assert deal["product_id"].startswith("prod-")
         assert deal["price"] > 0
-        assert deal["deal_id"].startswith("INTE")
+        from ad_seller.services import deal_service
+
+        stored = await deal_service.get_deal(deal["deal_id"])
+        assert stored["deal_id"] == deal["deal_id"]
+        assert stored["product"]["product_id"] == deal["product_id"]
 
     async def test_public_buyer_rejected_for_deal_creation(self):
         ctx = BuyerContext(identity=BuyerIdentity(), is_authenticated=False)
@@ -176,13 +184,15 @@ class TestDealRequestFlowE2E:
         identity = BuyerIdentity(agency_id="ag-001", agency_name="Test Agency")
         ctx = BuyerContext(identity=identity, is_authenticated=True)
 
+        # PG needs a volume to guarantee (quote_service rejects PG without one).
         result = await self._run_steps(
-            "Create a programmatic guaranteed CTV deal",
+            "Create a programmatic guaranteed CTV deal for 500k impressions",
             buyer_context=ctx,
         )
 
         assert result["deal"] is not None
         assert result["deal"]["deal_type"] == DealType.PROGRAMMATIC_GUARANTEED.value
+        assert result["deal"]["guaranteed_impressions"] == 500_000
 
     async def test_flight_end_rolls_over_year_end(self, monkeypatch):
         class FrozenDatetime(datetime):
@@ -190,7 +200,11 @@ class TestDealRequestFlowE2E:
             def utcnow(cls):
                 return cls(2026, 12, 15)
 
-        monkeypatch.setattr(deal_request_flow_module, "datetime", FrozenDatetime)
+        # Default flight dates now come from the quote service (the same
+        # defaults as POST /api/v1/quotes), not from the chat flow.
+        import ad_seller.services.quote_service as quote_service_module
+
+        monkeypatch.setattr(quote_service_module, "datetime", FrozenDatetime)
         identity = BuyerIdentity(agency_id="ag-001", agency_name="Test Agency")
         ctx = BuyerContext(identity=identity, is_authenticated=True)
 
@@ -383,3 +397,119 @@ class TestFixtureData:
             )
             assert pd.product_id == p["product_id"]
             assert pd.base_cpm > 0
+
+
+class TestSellerChatBooksRealDeals:
+    """Seller chat creates real, stored deals.
+
+    On main the flow replied "Deal Created Successfully" with a locally
+    minted ID that was never saved (GET returned deal_not_found), priced
+    from a hardcoded table ($12 x 0.9 for an agency display deal), and
+    ignored the requested volume and dates.
+    """
+
+    async def _run(self, text, ctx=None):
+        if ctx is None:
+            ctx = BuyerContext(
+                identity=BuyerIdentity(agency_id="ag-001", agency_name="Test Agency"),
+                is_authenticated=True,
+            )
+        return await TestDealRequestFlowE2E()._run_steps(text, buyer_context=ctx)
+
+    async def test_deal_is_stored_with_requested_terms(self):
+        from ad_seller.services import deal_service
+
+        result = await self._run(
+            "create a display deal for 500000 impressions from 2027-02-01 to 2027-02-28"
+        )
+
+        deal = result["deal"]
+        stored = await deal_service.get_deal(deal["deal_id"])
+        assert stored["terms"]["impressions"] == 500_000
+        assert stored["terms"]["flight_start"] == "2027-02-01"
+        assert stored["terms"]["flight_end"] == "2027-02-28"
+        assert (deal["flight_start"], deal["flight_end"]) == ("2027-02-01", "2027-02-28")
+        assert "500,000 impressions" in result["response"]
+
+    async def test_price_comes_from_the_pricing_engine(self):
+        from ad_seller.services import catalog_service, quote_service
+
+        ctx = BuyerContext(
+            identity=BuyerIdentity(agency_id="ag-001", agency_name="Test Agency"),
+            is_authenticated=True,
+        )
+        result = await self._run("create a display deal for 500k impressions", ctx)
+
+        catalog = await catalog_service.get_static_product_catalog()
+        product = catalog["products"][result["deal"]["product_id"]]
+        expected = await quote_service.get_pricing(product.product_id, product, ctx, volume=500_000)
+        assert result["deal"]["price"] == expected["final_price"]
+        assert result["deal"]["price"] != 10.80  # the old hardcoded $12 x 0.9
+
+    async def test_named_product_is_used(self):
+        from ad_seller.services import catalog_service
+
+        catalog = await catalog_service.get_static_product_catalog()
+        product = next(iter(catalog["products"].values()))
+
+        result = await self._run(f"book a deal on {product.name} for 200k impressions")
+
+        assert result["deal"]["product_id"] == product.product_id
+
+    async def test_pg_without_volume_explains_why(self):
+        result = await self._run("create a programmatic guaranteed CTV deal")
+
+        assert result["status"] == "failed"
+        assert result["deal"] is None
+        assert "impressions" in result["response"].lower()
+
+    async def test_public_buyer_still_cannot_book(self):
+        ctx = BuyerContext(identity=BuyerIdentity(), is_authenticated=False)
+        result = await self._run("create a display deal for 500k impressions", ctx)
+        assert result["status"] == "failed"
+        assert result["deal"] is None
+
+
+class TestParseRequestText:
+    @pytest.mark.parametrize(
+        ("text", "impressions"),
+        [
+            ("500000 impressions", 500_000),
+            ("500,000 imps", 500_000),
+            ("500k impressions", 500_000),
+            ("2m", 2_000_000),
+            ("1.5 million impressions", 1_500_000),
+            ("a display deal", None),
+        ],
+    )
+    def test_volume(self, text, impressions):
+        assert deal_request_flow_module._parse_request_text(text)["impressions"] == impressions
+
+    @pytest.mark.parametrize(
+        ("text", "deal_type"),
+        [
+            ("a guaranteed deal", "PG"),
+            ("a PG deal", "PG"),
+            ("a private auction", "PA"),
+            ("a PA deal", "PA"),
+            # "pa" inside a word (campaign, package) is not a private auction
+            ("a campaign package deal", "PD"),
+        ],
+    )
+    def test_deal_type(self, text, deal_type):
+        assert deal_request_flow_module._parse_request_text(text)["deal_type"] == deal_type
+
+    def test_linear_is_not_ctv(self):
+        parsed = deal_request_flow_module._parse_request_text("a linear tv deal")
+        assert parsed["product_type"] == "linear_tv"
+
+
+async def test_deal_type_is_labelled_readably():
+    ctx = BuyerContext(
+        identity=BuyerIdentity(agency_id="ag-001", agency_name="Test Agency"),
+        is_authenticated=True,
+    )
+    result = await TestDealRequestFlowE2E()._run_steps(
+        "create a display deal for 500k impressions", buyer_context=ctx
+    )
+    assert "Preferred Deal (PD)" in result["response"]
