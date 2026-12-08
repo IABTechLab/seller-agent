@@ -14,7 +14,7 @@ agentic buyer workflows (Deal Library sub-agent).
 """
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from crewai.flow.flow import Flow, listen, start
@@ -226,6 +226,8 @@ class DealRequestFlow(Flow[DealRequestState]):
         }
         deal_type = deal_type_map.get(deal_type_str, DealType.PREFERRED_DEAL)
 
+        now = datetime.utcnow()
+
         # Create deal output
         self.state.deal_output = DealOutput(
             deal_id=deal_id,
@@ -236,10 +238,8 @@ class DealRequestFlow(Flow[DealRequestState]):
             pricing_model=PricingModel.CPM,
             buyer_organization_id=self.state.buyer_context.identity.agency_id or "human-buyer",
             seller_organization_id=self.state.seller_organization_id or "default-seller",
-            flight_start=datetime.utcnow().strftime("%Y-%m-%d"),
-            flight_end=(datetime.utcnow().replace(month=datetime.utcnow().month + 1)).strftime(
-                "%Y-%m-%d"
-            ),
+            flight_start=now.strftime("%Y-%m-%d"),
+            flight_end=(now + timedelta(days=30)).strftime("%Y-%m-%d"),
             activation_type="traditional_dsp",
             dsp_compatible=True,
         )
