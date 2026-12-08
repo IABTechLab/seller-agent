@@ -89,7 +89,7 @@ the CLI and does not require a header.
 | `push_deal_to_buyers` | IAB Deals API v1.0 push to buyer endpoints |
 | `distribute_deal_via_ssp` | Route deal through SSP (PubMatic, Index Exchange) |
 | `get_deal_performance` | Delivery and performance metrics |
-| `migrate_deal` | Replace a deal with lineage tracking |
+| `migrate_deal` | Replace a deal with lineage tracking. Keeps the agreed price, re-priced at the public tier when it's below the product floor; `max_cpm` is only a cap |
 | `deprecate_deal` | Sunset a deal with reason and optional replacement |
 | `get_deal_lineage` | Walk the deal evolution chain |
 | `export_deals` | Export in DSP format (TTD, DV360, Amazon, Xandr) |

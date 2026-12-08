@@ -235,7 +235,7 @@ class TestBookingEmitsDealCreated:
             patch("ad_seller.storage.factory.get_storage", AsyncMock(return_value=mock_storage)),
             patch("ad_seller.events.bus.get_event_bus", AsyncMock(return_value=event_bus)),
         ):
-            result = await deal_service.migrate_deal(old_id, request)
+            result = await deal_service.migrate_deal(old_id, request, _mock_catalog())
 
         events = await event_bus.list_events(event_type=EventType.DEAL_CREATED.value)
         assert [e.deal_id for e in events] == [result["new_deal_id"]]

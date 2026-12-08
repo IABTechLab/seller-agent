@@ -17,12 +17,14 @@ import pytest
 from fastapi import HTTPException
 
 from ad_seller.services import deal_service
+from tests.unit.test_trust_tier_verification import _mock_catalog
 
 
 @pytest.fixture
 def mock_storage():
     store = {}
     storage = AsyncMock()
+    storage.get = AsyncMock(return_value=None)
     storage.get_deal = AsyncMock(side_effect=lambda did: store.get(did))
     storage.set_deal = AsyncMock(side_effect=lambda did, data: store.__setitem__(did, data))
     storage._store = store
@@ -70,7 +72,7 @@ class TestMigrateDeal:
             "ad_seller.storage.factory.get_storage", AsyncMock(return_value=mock_storage)
         )
 
-        result = await deal_service.migrate_deal("DEAL-ORIG", _migration_request())
+        result = await deal_service.migrate_deal("DEAL-ORIG", _migration_request(), _mock_catalog())
 
         new_deal_id = result["new_deal_id"]
         assert result["old_deal_id"] == "DEAL-ORIG"
@@ -90,7 +92,7 @@ class TestMigrateDeal:
             "ad_seller.storage.factory.get_storage", AsyncMock(return_value=mock_storage)
         )
         with pytest.raises(HTTPException) as exc_info:
-            await deal_service.migrate_deal("DEAL-NOPE", _migration_request())
+            await deal_service.migrate_deal("DEAL-NOPE", _migration_request(), _mock_catalog())
         assert exc_info.value.status_code == 404
 
     async def test_migrating_an_already_migrated_deal_is_rejected(self, mock_storage, monkeypatch):
@@ -102,11 +104,13 @@ class TestMigrateDeal:
             "ad_seller.storage.factory.get_storage", AsyncMock(return_value=mock_storage)
         )
 
-        first = await deal_service.migrate_deal("DEAL-ORIG", _migration_request())
+        first = await deal_service.migrate_deal("DEAL-ORIG", _migration_request(), _mock_catalog())
         first_replacement = first["new_deal_id"]
 
         with pytest.raises(HTTPException) as exc_info:
-            await deal_service.migrate_deal("DEAL-ORIG", _migration_request(reason="retry"))
+            await deal_service.migrate_deal(
+                "DEAL-ORIG", _migration_request(reason="retry"), _mock_catalog()
+            )
 
         assert exc_info.value.status_code == 409
         assert exc_info.value.detail["error"] == "already_deprecated"
@@ -124,12 +128,15 @@ class TestMigrateDeal:
         )
 
         result = await deal_service.migrate_deal(
-            "DEAL-ORIG", _migration_request(impressions=2_000_000, max_cpm=40.0)
+            "DEAL-ORIG",
+            _migration_request(impressions=2_000_000, max_cpm=40.0),
+            _mock_catalog(),
         )
 
         new_deal = result["new_deal"]
         assert new_deal["impressions"] == 2_000_000
-        assert new_deal["actual_price_cpm"] == 40.0
+        assert new_deal["migration_pricing"]["basis"] == "repriced"
+        assert new_deal["actual_price_cpm"] < 40.0
 
 
 class TestDeprecateDeal:
@@ -165,7 +172,7 @@ class TestGetDealLineage:
             "ad_seller.storage.factory.get_storage", AsyncMock(return_value=mock_storage)
         )
 
-        result = await deal_service.migrate_deal("DEAL-ORIG", _migration_request())
+        result = await deal_service.migrate_deal("DEAL-ORIG", _migration_request(), _mock_catalog())
         new_deal_id = result["new_deal_id"]
 
         lineage = await deal_service.get_deal_lineage("DEAL-ORIG")
@@ -183,9 +190,11 @@ class TestGetDealLineage:
             "ad_seller.storage.factory.get_storage", AsyncMock(return_value=mock_storage)
         )
 
-        first = await deal_service.migrate_deal("DEAL-A", _migration_request())
+        first = await deal_service.migrate_deal("DEAL-A", _migration_request(), _mock_catalog())
         deal_b = first["new_deal_id"]
-        second = await deal_service.migrate_deal(deal_b, _migration_request(reason="hop 2"))
+        second = await deal_service.migrate_deal(
+            deal_b, _migration_request(reason="hop 2"), _mock_catalog()
+        )
         deal_c = second["new_deal_id"]
 
         lineage_from_a = await deal_service.get_deal_lineage("DEAL-A")
