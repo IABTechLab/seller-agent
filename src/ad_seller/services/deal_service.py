@@ -20,6 +20,8 @@ from typing import Any, Optional
 
 from fastapi import HTTPException
 
+from .flight_dates import require_flight_dates
+
 logger = logging.getLogger(__name__)
 
 # Dedicated logger for booking-time forensic events. Per proposal §5.1 Step 2
@@ -670,8 +672,7 @@ async def create_deal_from_template(
     now = datetime.utcnow()
     deal_id = f"DEMO-{uuid.uuid4().hex[:12].upper()}"
 
-    flight_start = request.flight_start or now.strftime("%Y-%m-%d")
-    flight_end = request.flight_end or (now + timedelta(days=30)).strftime("%Y-%m-%d")
+    flight_start, flight_end = require_flight_dates(request.flight_start, request.flight_end)
 
     deal_data = {
         "deal_id": deal_id,
@@ -1511,8 +1512,7 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
     # Generate deal
     now = datetime.utcnow()
     deal_id = f"CUR-{uuid.uuid4().hex[:12].upper()}"
-    flight_start = request.flight_start or now.strftime("%Y-%m-%d")
-    flight_end = request.flight_end or (now + timedelta(days=30)).strftime("%Y-%m-%d")
+    flight_start, flight_end = require_flight_dates(request.flight_start, request.flight_end)
 
     # Build schain with publisher + curator nodes
     settings = get_settings()
@@ -1632,6 +1632,13 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
             },
         )
 
+    old_terms = old_deal.get("terms") or {}
+    flight_start, flight_end = require_flight_dates(
+        request.flight_start or old_deal.get("flight_start") or old_terms.get("flight_start"),
+        request.flight_end or old_deal.get("flight_end") or old_terms.get("flight_end"),
+        allow_past_start=not request.flight_start,
+    )
+
     # Build new deal from old deal + overrides
     now = datetime.utcnow()
     new_deal_id = f"DEMO-{uuid.uuid4().hex[:12].upper()}"
@@ -1646,12 +1653,8 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         or old_deal.get("pricing", {}).get("final_cpm"),
         "currency": old_deal.get("currency", "USD"),
         "impressions": request.impressions or old_deal.get("impressions"),
-        "flight_start": request.flight_start
-        or old_deal.get("flight_start")
-        or now.strftime("%Y-%m-%d"),
-        "flight_end": request.flight_end
-        or old_deal.get("flight_end")
-        or (now + timedelta(days=30)).strftime("%Y-%m-%d"),
+        "flight_start": flight_start,
+        "flight_end": flight_end,
         "buyer_seat_ids": request.buyer_seat_ids or old_deal.get("buyer_seat_ids", []),
         # Lineage
         "parent_deal_id": deal_id,

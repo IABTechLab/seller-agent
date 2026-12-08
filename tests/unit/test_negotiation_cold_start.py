@@ -97,8 +97,8 @@ def _proposal_request(product_id="ctv-premium-sports", price=25.0):
     request.deal_type = "preferred_deal"
     request.price = price
     request.impressions = 1_000_000
-    request.start_date = "2026-08-01"
-    request.end_date = "2026-08-31"
+    request.start_date = "2099-08-01"
+    request.end_date = "2099-08-31"
     request.buyer_id = "buyer-1"
     return request
 
@@ -124,8 +124,8 @@ def _available_quote(quote_id="qt-neg123456", product_id="ctv-premium-sports"):
         },
         "terms": {
             "impressions": 5000000,
-            "flight_start": "2026-08-01",
-            "flight_end": "2026-08-31",
+            "flight_start": "2099-08-01",
+            "flight_end": "2099-08-31",
             "guaranteed": False,
         },
         "buyer_tier": "agency",
@@ -363,8 +363,8 @@ class TestSubmitProposalPersistence:
                     "deal_type": "preferred_deal",
                     "price": 25.0,
                     "impressions": 1_000_000,
-                    "start_date": "2026-08-01",
-                    "end_date": "2026-08-31",
+                    "start_date": "2099-08-01",
+                    "end_date": "2099-08-31",
                 },
                 buyer_context=_make_buyer_context(),
                 products={"ctv-premium-sports": _make_product()},
@@ -399,8 +399,8 @@ class TestSubmitProposalPersistence:
                         "deal_type": "preferred_deal",
                         "price": 25.0,
                         "impressions": 1000000,
-                        "start_date": "2026-08-01",
-                        "end_date": "2026-08-31",
+                        "start_date": "2099-08-01",
+                        "end_date": "2099-08-31",
                         "buyer_id": "buyer-1",
                         "agency_id": "agency-1",
                     },
