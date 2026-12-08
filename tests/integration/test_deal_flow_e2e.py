@@ -602,6 +602,9 @@ class TestSessionBuyerIsVerified:
     async def test_claimed_identity_without_a_key_is_public_and_cannot_book(self, monkeypatch):
         ctx = await self._session_context(monkeypatch, None, agency_id="ag-claimed")
         assert ctx.effective_tier == AccessTier.PUBLIC
+        # Not filed under the claimed buyer: the session is indexed by pricing key.
+        assert ctx.identity.agency_id is None
+        assert "ag-claimed" not in ctx.get_pricing_key()
 
         result = await TestDealRequestFlowE2E()._run_steps(
             "create a display deal for 500k impressions", buyer_context=ctx
@@ -640,6 +643,10 @@ class TestChatRequestParsing:
             ("1.5 million impressions", 1_500_000),
             ("2m", 2_000_000),
             ("$50k budget, 2m", 2_000_000),
+            # Space thousands groups.
+            ("12 500 impressions", 12_500),
+            ("2 500 000 impressions", 2_500_000),
+            ("from 2027-03-31 100 000 impressions", 100_000),  # not 31,100,000
         ],
     )
     def test_volume(self, text, impressions):
@@ -654,6 +661,7 @@ class TestChatRequestParsing:
             "1e6 impressions",
             "-500 impressions",
             "1.5 impressions",
+            "12 500k impressions",  # 12,500,000 or 12 x 500k?
         ],
     )
     def test_ambiguous_volume_is_asked_about(self, text):
@@ -662,13 +670,27 @@ class TestChatRequestParsing:
 
     @pytest.mark.parametrize(
         "text",
-        ["display from 01/02/2027", "display for 2025-01", "display march 5 to march 30"],
+        [
+            "display from 01/02/2027",
+            "display for 2025-01",
+            "display march 5 to march 30",
+            "display 500k impressions in March 2027",
+            "display 500k impressions in june",
+            "display 500k impressions for Q1 2027",
+        ],
     )
     def test_non_iso_dates_are_asked_about(self, text):
         with pytest.raises(deal_request_flow_module.RequestParseError, match="YYYY-MM-DD"):
             deal_request_flow_module._parse_request_text(text)
 
-    @pytest.mark.parametrize("text", ["you may 10k impressions display", "market 5 display"])
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "you may 10k impressions display",
+            "market 5 display",
+            "display for marketing 500k impressions",
+        ],
+    )
     def test_ordinary_words_are_not_dates(self, text):
         deal_request_flow_module._parse_request_text(text)
 
@@ -685,6 +707,24 @@ class TestChatRequestParsing:
     def test_product_type(self, text, product_type):
         parsed = deal_request_flow_module._parse_request_text(text)
         assert parsed["product_type"] == product_type
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "book quote qt-abcdef12",
+            "Book quote `qt-abcdef12`.",
+            "please confirm the quote qt-abcdef12",
+        ],
+    )
+    def test_book_quote_message_books_that_quote(self, text):
+        assert deal_request_flow_module._parse_request_text(text)["quote_id"] == "qt-abcdef12"
+
+    def test_quote_id_mentioned_in_a_request_is_not_a_book_quote(self):
+        parsed = deal_request_flow_module._parse_request_text(
+            "book display 500k impressions, see qt-abcdef12 for reference"
+        )
+        assert "quote_id" not in parsed
+        assert parsed["impressions"] == 500_000
 
     def test_pa_in_ordinary_text_is_not_a_private_auction(self):
         parsed = deal_request_flow_module._parse_request_text(
@@ -712,6 +752,46 @@ class TestChatRequestOutcomes:
         assert result["deal"] is None
         assert "Digital Out-of-Home" in result["response"]
         assert "Display" not in result["response"]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "book a linear tv deal for 500k impressions from 2027-02-01 to 2027-02-28",
+            "book NBC Primetime :30 for 500k impressions",
+            "what's the price for broadcast inventory",
+        ],
+    )
+    async def test_linear_tv_is_refused_not_booked_as_cpm(self, text, monkeypatch):
+        from ad_seller.services import quote_service
+
+        async def no_quote(*a, **k):
+            raise AssertionError("chat must not quote linear TV")
+
+        monkeypatch.setattr(quote_service, "create_quote", no_quote)
+        result = await TestDealRequestFlowE2E()._run_steps(text, buyer_context=_AGENCY)
+        assert result["status"] == "failed"
+        assert result["deal"] is None
+        assert "daypart" in result["response"] and "API" in result["response"]
+
+    async def test_linear_tv_is_not_offered(self):
+        result = await TestDealRequestFlowE2E()._run_steps(
+            "book an audio deal for 100k impressions", buyer_context=_AGENCY
+        )
+        assert "We sell:" in result["response"]
+        assert "linear" not in result["response"]
+
+    async def test_mentioned_quote_id_doesnt_book_that_quote(self):
+        quote = await TestBookingAQuoteFromChat()._quote_for(_AGENCY)
+        result = await TestDealRequestFlowE2E()._run_steps(
+            f"book a display deal for 200k impressions, see {quote['quote_id']} for reference",
+            buyer_context=_AGENCY,
+        )
+        assert result["deal"] is not None
+        from ad_seller.services import deal_service
+
+        stored = await deal_service.get_deal(result["deal"]["deal_id"])
+        assert stored["quote_id"] != quote["quote_id"]
+        assert stored["terms"]["impressions"] == 200_000
 
     @pytest.mark.parametrize("volume", ["1,5 million", "1.000.000", "1e6", "-500"])
     async def test_ambiguous_volume_is_a_reply_not_an_error(self, volume):

@@ -44,7 +44,7 @@ _DEAL_TYPE_LABELS = {
 
 # A volume as written: digits with any of "." "," "e" inside, checked
 # strictly by _volume_value so "1,5 million" or "1.000.000" is never guessed.
-_NUMBER = r"(-?)(\d[\d.,e]*)"
+_NUMBER = r"(-?)((?<![\d\-/.,:])\d{1,3}(?: \d{3})+(?![\d.,])|\d[\d.,e]*)"
 _MULTIPLIERS = {
     "k": 1_000,
     "thousand": 1_000,
@@ -54,6 +54,7 @@ _MULTIPLIERS = {
 }
 _PLAIN_INTEGER = re.compile(r"\d+")
 _GROUPED_INTEGER = re.compile(r"\d{1,3}(?:,\d{3})+")
+_SPACE_GROUPED_INTEGER = re.compile(r"\d{1,3}(?: \d{3})+")
 _DECIMAL = re.compile(r"\d+\.\d+")
 
 # Keywords per catalog inventory type, checked in this order.
@@ -79,9 +80,30 @@ _OTHER_DATE = re.compile(
     r"|\b\d{4}-\d{2}\b(?!-\d)"
     rf"|\b{_MONTH}\b\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\b{_NOT_VOLUME}"
     rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}\b"
+    # "March 2027", "in June", "Q1 2027": a period, not flight dates.
+    rf"|\b{_MONTH}\b\.?,?\s+\d{{4}}\b"
+    rf"|\b(?:in|during|for|throughout|across)\s+{_MONTH}\b(?:\.?,?\s+\d{{4}}\b)?"
+    r"|\bq[1-4]\b"
 )
 
-_QUOTE_ID = re.compile(r"\bqt-[0-9a-f]{6,}\b")
+# Booking a quote issued earlier: the message is just "book quote <id>".
+_BOOK_QUOTE = re.compile(
+    r"^\W*(?:please\s+)?(?:book|confirm)\s+(?:the\s+)?(?:quote\s+)?`?(qt-[0-9a-f]{6,})`?\W*$"
+)
+
+# Inventory chat can't sell: linear TV is bought on daypart, CPP and GRP
+# terms that chat doesn't collect, so a chat quote would be a digital CPM deal.
+_NOT_SOLD_IN_CHAT = {"linear_tv"}
+_LINEAR_REPLY = (
+    "Linear TV deals need daypart, CPP and GRP terms, which this chat can't collect. "
+    "Please request linear inventory through the API (POST /api/v1/quotes with "
+    "media_type linear_tv)."
+)
+
+
+def _inventory_type(product: Any) -> str:
+    inventory_type = getattr(product, "inventory_type", "") or ""
+    return str(getattr(inventory_type, "value", inventory_type)).lower()
 
 
 class RequestParseError(ValueError):
@@ -101,6 +123,9 @@ def _volume_value(sign: str, digits: str, multiplier: str) -> int:
         value = float(digits)
     elif _GROUPED_INTEGER.fullmatch(digits):
         value = float(digits.replace(",", ""))
+    elif _SPACE_GROUPED_INTEGER.fullmatch(digits) and not multiplier:
+        # "12 500 impressions"; "12 500k" is unclear, so it's asked about.
+        value = float(digits.replace(" ", ""))
     elif multiplier and _DECIMAL.fullmatch(digits):
         value = float(digits)
     else:
@@ -160,9 +185,9 @@ def _parse_request_text(text: str) -> dict[str, Any]:
             "YYYY-MM-DD, for example 2027-02-01 to 2027-02-28."
         )
 
-    quote_id = _QUOTE_ID.search(lower)
-    if quote_id:
-        parsed["quote_id"] = quote_id.group(0)
+    book_quote = _BOOK_QUOTE.match(lower.strip())
+    if book_quote:
+        parsed["quote_id"] = book_quote.group(1)
     return parsed
 
 
@@ -181,9 +206,7 @@ def _match_product(products: dict[str, Any], text: str, parsed: dict[str, Any]) 
     if named:
         return max(named, key=lambda p: len(p.name or ""))
     for product in products.values():
-        inventory_type = getattr(product, "inventory_type", "")
-        inventory_type = getattr(inventory_type, "value", inventory_type)
-        if parsed["product_type"] and str(inventory_type).lower() == parsed["product_type"]:
+        if parsed["product_type"] and _inventory_type(product) == parsed["product_type"]:
             return product
     return None
 
@@ -330,12 +353,18 @@ class DealRequestFlow(Flow[DealRequestState]):
         catalog = await catalog_service.get_static_product_catalog()
         products = catalog.get("products", {})
         product = _match_product(products, self.state.request_text, parsed)
+        if product is not None and _inventory_type(product) in _NOT_SOLD_IN_CHAT:
+            _fail(self.state, _LINEAR_REPLY)
+            return
+        if product is None and parsed["product_type"] in _NOT_SOLD_IN_CHAT:
+            _fail(self.state, _LINEAR_REPLY)
+            return
         if product is None:
             types = sorted(
                 {
-                    str(getattr(p.inventory_type, "value", p.inventory_type)).replace("_", " ")
+                    _inventory_type(p).replace("_", " ")
                     for p in products.values()
-                    if getattr(p, "inventory_type", None)
+                    if _inventory_type(p) and _inventory_type(p) not in _NOT_SOLD_IN_CHAT
                 }
             )
             wanted = (
