@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
+from .currency import seller_currency
 from .pricing_type import PricingType
 
 
@@ -96,7 +97,7 @@ class QuotePricing(BaseModel):
     tier_discount_pct: float = 0.0
     volume_discount_pct: float = 0.0
     final_cpm: float
-    currency: str = "USD"
+    currency: str = Field(default_factory=seller_currency)
     pricing_model: str = "cpm"
     rationale: str = ""
 

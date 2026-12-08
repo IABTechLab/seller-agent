@@ -113,6 +113,31 @@ def unsupported_capability_detail(
     return detail.model_dump(mode="json")
 
 
+def foreign_currency_detail(amount: Optional[Money], path: str) -> Optional[dict[str, Any]]:
+    """The FD-6 rejection detail when ``amount`` is not in the seller currency.
+
+    Returns ``None`` when ``amount`` is absent or already in the seller
+    currency. Amounts are never converted between currencies.
+    """
+    from ...models.currency import seller_currency
+
+    if amount is None:
+        return None
+    expected = seller_currency()
+    if amount.currency == expected:
+        return None
+    return unsupported_capability_detail(
+        [
+            {
+                "capability": f"currency:{amount.currency}",
+                "path": path,
+                "reason": f"Seller prices in {expected}.",
+            }
+        ],
+        message=f"Seller prices in {expected}; {path} is in {amount.currency}.",
+    )
+
+
 def idempotency_conflict_detail(message: str = "") -> dict[str, Any]:
     """Build the ``{"error": "idempotency_conflict", ...}`` inner detail (FD-12).
 

@@ -584,11 +584,22 @@ async def update_rate_card(entries: str) -> str:
     if denied:
         return denied
 
+    from ..models.currency import CurrencyMismatchError
+    from ..services import rate_card_service
+    from .api.schemas import RateCardEntry
+
+    try:
+        parsed = [RateCardEntry(**entry) for entry in json.loads(entries)]
+        rate_card_service.validate_entries(parsed)
+    except CurrencyMismatchError as exc:
+        return json.dumps({"error": "currency_mismatch", "message": str(exc)})
+    except (ValueError, TypeError) as exc:
+        return json.dumps({"error": "invalid_rate_card", "message": str(exc)})
+
     storage = await _get_storage()
-    parsed = json.loads(entries)
     now = datetime.now(timezone.utc).isoformat()
 
-    rate_card = {"entries": parsed, "updated_at": now}
+    rate_card = {"entries": [entry.model_dump() for entry in parsed], "updated_at": now}
     await storage.set("rate_card:current", rate_card)
 
     return json.dumps({"status": "updated", "entries": len(parsed), "updated_at": now})
@@ -623,6 +634,7 @@ async def get_pricing(product_id: str, buyer_tier: str = "public", volume: int =
             "product_id": product_id,
             "base_cpm": pricing["base_price"],
             "final_cpm": pricing["final_price"],
+            "currency": pricing["currency"],
             "tier_discount": pricing["tier_discount"],
             "volume_discount": pricing["volume_discount"],
             "rationale": pricing["rationale"],

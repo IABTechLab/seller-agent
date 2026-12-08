@@ -97,6 +97,7 @@ def _flow_settings(**overrides) -> SimpleNamespace:
         "seller_organization_id": "test-seller-org",
         "seller_organization_name": "Test Seller",
         "default_price_floor_cpm": 5.0,
+        "default_currency": "USD",
     }
     defaults.update(overrides)
     return SimpleNamespace(**defaults)

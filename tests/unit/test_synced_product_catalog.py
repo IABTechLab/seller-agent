@@ -219,7 +219,10 @@ class TestGetStaticProductCatalogLiveRead:
         catalog read must appear on the very next read -- no restart, no
         explicit cache-reset call -- proving reads are live, not cached."""
         settings = SimpleNamespace(
-            gam_network_code="12345", freewheel_sh_mcp_url=None, ad_server_type="none"
+            gam_network_code="12345",
+            freewheel_sh_mcp_url=None,
+            ad_server_type="none",
+            default_currency="USD",
         )
 
         with (
@@ -245,7 +248,10 @@ class TestGetStaticProductCatalogLiveRead:
         stale key from a prior config) must not leak into the served
         catalog -- only CSV/static-default apply."""
         settings = SimpleNamespace(
-            gam_network_code=None, freewheel_sh_mcp_url=None, ad_server_type="none"
+            gam_network_code=None,
+            freewheel_sh_mcp_url=None,
+            ad_server_type="none",
+            default_currency="USD",
         )
         await storage.set("synced_product:orphan", _product("orphan").model_dump(mode="json"))
 
@@ -300,6 +306,7 @@ def _flow_settings(**overrides) -> SimpleNamespace:
         # AI-8 added this to real Settings after this fixture was written;
         # _estimate_base_cpm() reads it unconditionally.
         "default_price_floor_cpm": 10.0,
+        "default_currency": "USD",
     }
     defaults.update(overrides)
     return SimpleNamespace(**defaults)

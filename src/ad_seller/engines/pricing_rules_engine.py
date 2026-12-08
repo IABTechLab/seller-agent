@@ -14,6 +14,7 @@ from typing import Any, Optional
 
 from ..models.buyer_identity import AccessTier, BuyerContext
 from ..models.core import DealType, PricingModel
+from ..models.currency import format_price, format_price_range
 from ..models.flow_state import PricingDecision
 from ..models.pricing_tiers import (
     DiscountType,
@@ -48,6 +49,9 @@ class PricingRulesEngine:
             config: Tiered pricing configuration
         """
         self._config = config
+
+    def _price(self, amount: float, decimals: Optional[int] = 2) -> str:
+        return format_price(amount, self._config.default_currency, decimals)
 
     @property
     def config(self) -> TieredPricingConfig:
@@ -112,7 +116,8 @@ class PricingRulesEngine:
             if rule.base_price_override is not None:
                 price = rule.base_price_override
                 applied_rules.append(
-                    f"Rule '{rule.rule_name}': Price override ${rule.base_price_override}"
+                    f"Rule '{rule.rule_name}': Price override "
+                    f"{self._price(rule.base_price_override, None)}"
                 )
                 override_applied = True
                 break  # Price override takes precedence, stop evaluating rules
@@ -145,12 +150,16 @@ class PricingRulesEngine:
         # Enforce floor price
         if price < self._config.global_floor_cpm:
             price = self._config.global_floor_cpm
-            applied_rules.append(f"Floor enforced: ${self._config.global_floor_cpm}")
+            applied_rules.append(
+                f"Floor enforced: {self._price(self._config.global_floor_cpm, None)}"
+            )
 
         # Enforce ceiling if set
         if self._config.global_ceiling_cpm and price > self._config.global_ceiling_cpm:
             price = self._config.global_ceiling_cpm
-            applied_rules.append(f"Ceiling enforced: ${self._config.global_ceiling_cpm}")
+            applied_rules.append(
+                f"Ceiling enforced: {self._price(self._config.global_ceiling_cpm, None)}"
+            )
 
         # Build rationale
         rationale = self._build_rationale(
@@ -239,7 +248,7 @@ class PricingRulesEngine:
         Returns:
             Human-readable rationale string
         """
-        parts = [f"Base price: ${base_price:.2f} CPM"]
+        parts = [f"Base price: {self._price(base_price)} CPM"]
 
         if tier_discount > 0:
             parts.append(f"{tier.value.title()} tier: -{tier_discount * 100:.0f}%")
@@ -251,7 +260,7 @@ class PricingRulesEngine:
             parts.append(f"Volume discount: -{volume_discount * 100:.1f}%")
 
         total_discount = 1 - (final_price / base_price) if base_price > 0 else 0
-        parts.append(f"Final price: ${final_price:.2f} CPM")
+        parts.append(f"Final price: {self._price(final_price)} CPM")
 
         if total_discount > 0:
             parts.append(f"(Total savings: {total_discount * 100:.1f}%)")
@@ -300,7 +309,7 @@ class PricingRulesEngine:
                 "low": round(low, 0),
                 "high": round(high, 0),
                 "currency": self._config.default_currency,
-                "display": f"${low:.0f}-${high:.0f} CPM",
+                "display": f"{format_price_range(low, high, self._config.default_currency)} CPM",
             }
 
     def is_price_acceptable(
@@ -321,11 +330,13 @@ class PricingRulesEngine:
         """
         # Check against global floor
         if offered_price < self._config.global_floor_cpm:
-            return False, f"Below global floor (${self._config.global_floor_cpm} CPM)"
+            return False, (
+                f"Below global floor ({self._price(self._config.global_floor_cpm, None)} CPM)"
+            )
 
         # Check against product floor
         if offered_price < product_floor:
-            return False, f"Below product floor (${product_floor} CPM)"
+            return False, f"Below product floor ({self._price(product_floor, None)} CPM)"
 
         # Additional checks based on tier
         if buyer_context:
@@ -346,6 +357,6 @@ class PricingRulesEngine:
                 )
                 min_acceptable = product_floor * (1 - max_negotiation)
                 if offered_price < min_acceptable:
-                    return False, f"Below negotiation floor (${min_acceptable:.2f} CPM)"
+                    return False, f"Below negotiation floor ({self._price(min_acceptable)} CPM)"
 
         return True, "Price acceptable"

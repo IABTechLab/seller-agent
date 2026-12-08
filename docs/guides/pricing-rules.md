@@ -259,7 +259,7 @@ When enabled:
 |-----------|---------|-------------|
 | `global_floor_cpm` | $1.00 | Absolute minimum CPM |
 | `global_ceiling_cpm` | None | No ceiling by default |
-| `default_currency` | `"USD"` | Currency for all pricing |
+| `default_currency` | `DEFAULT_CURRENCY` setting (`"USD"` if unset) | Currency for all pricing. See [Pricing currency](configuration.md#pricing-currency) |
 | `advertiser_pricing_consistent` | `True` | Same advertiser = same price across agencies |
 | `price_range_variance` | 0.2 | +/-20% for PUBLIC tier ranges |
 

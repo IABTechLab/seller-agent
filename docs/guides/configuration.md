@@ -164,9 +164,20 @@ MANAGER_LLM_MODEL=llama3
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `DEFAULT_CURRENCY` | `str` | `"USD"` | Default currency for pricing |
+| `DEFAULT_CURRENCY` | `str` | `"USD"` | The seller's pricing currency, as an ISO 4217 alpha-3 code (case-insensitive). See [Pricing currency](#pricing-currency) |
 | `MIN_DEAL_VALUE` | `float` | `1000.0` | Minimum deal value |
 | `DEFAULT_PRICE_FLOOR_CPM` | `float` | `10.0` | Global default price floor (CPM) |
+
+### Pricing currency
+
+The seller prices in one currency, set by `DEFAULT_CURRENCY`. Products, packages, rate card entries, pricing and quotes are all labelled with it, and booked deals carry it as OpenRTB `bidfloorcur`. Amounts are never converted between currencies:
+
+- A rate card entry in another currency is rejected (HTTP 422 on `PUT /api/v1/rate-card`, an error result from the MCP `update_rate_card` tool). An entry with no `currency` takes the seller currency.
+- A catalog row (CSV `currency` column) in another currency, or with an invalid code, is left out of the catalog and logged as an error.
+- A buyer `target_cpm` on `POST /api/v1/quotes`, or a `buyer_price` on `POST /api/v1/negotiations/messages`, in another currency is rejected with HTTP 400 `unsupported_capability` (`capability: "currency:<code>"`).
+- An invalid `DEFAULT_CURRENCY` (for example `EURO`) stops the seller at startup.
+
+Changing `DEFAULT_CURRENCY` does not relabel stored records. Re-enter the rate card and re-sync inventory in the new currency; stored rate card entries in the old currency are ignored.
 
 ## Yield Optimization
 
