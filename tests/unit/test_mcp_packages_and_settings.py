@@ -125,6 +125,8 @@ class TestSettingsApplyWithoutRestart:
         )
 
         assert result["note"].startswith("Applied now")
+        # Settings are per process: the note must say other workers need a restart.
+        assert "worker" in result["note"] and "restart" in result["note"]
         current = get_settings()
         assert current.approval_gate_enabled is True
         assert current.approval_required_flows == "proposal_decision,deal_registration"

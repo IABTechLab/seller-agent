@@ -1142,7 +1142,12 @@ async def set_approval_gates(
     enabled: bool, required_flows: str = "", timeout_hours: int = 24
 ) -> str:
     """Configure approval gates. required_flows is comma-separated:
-    'proposal_decision,deal_registration'"""
+    'proposal_decision,deal_registration'
+
+    Applies at once to the server process that handles this call and is
+    saved to .env. Settings live in each process's memory, so when the
+    server runs several worker processes (the Docker image runs 2), restart
+    it so every worker uses the new gates."""
     denied = await _deny_unless_operator()
     if denied:
         return denied
@@ -1159,7 +1164,7 @@ async def set_approval_gates(
             "enabled": enabled,
             "required_flows": flows or "(unchanged)",
             "timeout_hours": timeout_hours,
-            "note": "Applied now. Also saved to .env so it survives a restart.",
+            "note": _APPLIED_NOTE,
         }
     )
 
@@ -1909,6 +1914,13 @@ async def list_configurable_flows() -> str:
 # =============================================================================
 # .env file helper
 # =============================================================================
+
+
+_APPLIED_NOTE = (
+    "Applied now to the server process that handled this call, and saved to .env so it "
+    "survives a restart. If the server runs several worker processes (the Docker image "
+    "runs 2), restart it so every worker uses the new setting."
+)
 
 
 def _apply_setting(env_key: str, attr: str, value: Any) -> None:
