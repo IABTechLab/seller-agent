@@ -375,11 +375,18 @@ async def create_change_request(request: Any) -> dict[str, Any]:
             },
         )
 
-    # Build diffs
-    diffs = [
-        FieldDiff(field=d.field, old_value=d.old_value, new_value=d.new_value)
-        for d in request.diffs
-    ]
+    from .change_request_terms import normalize_diffs
+
+    # Build diffs, checked against the change type and the stored deal
+    diffs = normalize_diffs(
+        change_type,
+        [
+            FieldDiff(field=d.field, old_value=d.old_value, new_value=d.new_value)
+            for d in request.diffs
+        ],
+        request.proposed_values,
+        deal,
+    )
 
     # Classify severity
     severity = classify_severity(change_type, diffs)
@@ -518,8 +525,14 @@ async def review_change_request(
 
 
 async def apply_change_request(cr_id: str) -> dict[str, Any]:
-    """Apply an approved change request to the order."""
-    from ..models.change_request import ChangeRequestStatus
+    """Apply an approved change request to its deal and order.
+
+    Commercial diffs (flight dates, impressions, price) are written to the
+    deal, provided it still has the values the request was made against; a
+    cancellation request cancels the deal. Proposed values are kept on the
+    order's metadata as before.
+    """
+    from ..models.change_request import ChangeRequestStatus, ChangeType
     from ..storage.factory import get_storage
 
     storage = await get_storage()
@@ -552,6 +565,25 @@ async def apply_change_request(cr_id: str) -> dict[str, Any]:
             detail={"error": "order_not_found", "message": f"Order '{order_id}' not found."},
         )
 
+    from .change_request_terms import apply_diffs, stale_fields
+
+    deal_id: str = cr.get("deal_id") or order.get("deal_id") or ""
+    deal = await storage.get_deal(deal_id) if deal_id else None
+    if not deal:
+        raise HTTPException(
+            status_code=404,
+            detail={"error": "deal_not_found", "message": f"Deal '{deal_id}' not found."},
+        )
+    stale = stale_fields(deal, cr.get("diffs", []))
+    if stale:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "stale_change",
+                "message": f"The deal's {', '.join(stale)} changed after this request was made.",
+            },
+        )
+
     # Apply proposed values to order metadata
     proposed = cr.get("proposed_values", {})
     order_meta = order.get("metadata", {})
@@ -565,11 +597,25 @@ async def apply_change_request(cr_id: str) -> dict[str, Any]:
         if field and new_val is not None:
             order_meta[f"_changed_{field}"] = new_val
 
+    now = datetime.utcnow().isoformat() + "Z"
+    applied = apply_diffs(deal, cr.get("diffs", []))
+    if cr.get("change_type") == ChangeType.CANCELLATION.value:
+        deal["status"] = "cancelled"
+        deal["cancelled_at"] = now
+        deal["cancel_reason"] = cr.get("reason") or "Cancelled by change request"
+        applied.append({"field": "status", "old_value": None, "new_value": "cancelled"})
+    if applied:
+        deal.setdefault("change_history", []).append(
+            {"change_request_id": cr_id, "changes": applied, "applied_at": now}
+        )
+        deal["updated_at"] = now
+        await storage.set_deal(deal_id, deal)
+
     await storage.set_order(order_id, order)
 
     # Mark change request as applied
     cr["status"] = ChangeRequestStatus.APPLIED.value
-    cr["applied_at"] = datetime.utcnow().isoformat() + "Z"
+    cr["applied_at"] = now
     cr["applied_by"] = "system"
     await storage.set_change_request(cr_id, cr)
 
@@ -577,4 +623,6 @@ async def apply_change_request(cr_id: str) -> dict[str, Any]:
         "change_request_id": cr_id,
         "status": "applied",
         "order_id": order_id,
+        "deal_id": deal_id,
+        "deal_changes": applied,
     }
