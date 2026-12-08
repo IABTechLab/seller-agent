@@ -255,7 +255,9 @@ async def book_deal(
         existing = await deal_service.get_deal(prior)
         return cm.internal_deal_to_response(existing)
 
-    result = await deal_service.book_deal(internal_request)
+    from ....services.deal_lifecycle_service import owner_key
+
+    result = await deal_service.book_deal(internal_request, buyer_id=owner_key(api_key_record))
 
     try:
         await storage.set(

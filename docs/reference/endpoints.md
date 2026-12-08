@@ -6,7 +6,7 @@
 Routes registered on the FastAPI application
 (`ad_seller.interfaces.api.main:app`), enumerated from the router table.
 
-**Total: 89 endpoints**
+**Total: 92 endpoints**
 
 | Method | Path | Handler |
 | --- | --- | --- |
@@ -31,8 +31,11 @@ Routes registered on the FastAPI application
 | `POST` | `/api/v1/deals/push` | `push_deal_to_buyers` |
 | `GET` | `/api/v1/deals/{deal_id}` | `get_deal_by_id` |
 | `GET` | `/api/v1/deals/{deal_id}/buyer-status` | `get_deal_buyer_status` |
+| `POST` | `/api/v1/deals/{deal_id}/cancel` | `cancel_deal` |
 | `POST` | `/api/v1/deals/{deal_id}/deprecate` | `deprecate_deal` |
 | `GET` | `/api/v1/deals/{deal_id}/lineage` | `get_deal_lineage` |
+| `GET` | `/api/v1/deals/{deal_id}/makegoods` | `list_makegoods` |
+| `POST` | `/api/v1/deals/{deal_id}/makegoods` | `request_makegood` |
 | `POST` | `/api/v1/deals/{deal_id}/migrate` | `migrate_deal` |
 | `GET` | `/api/v1/deals/{deal_id}/performance` | `get_deal_performance` |
 | `GET` | `/api/v1/deals/{deal_id}/ssp-troubleshoot` | `troubleshoot_deal_via_ssp` |

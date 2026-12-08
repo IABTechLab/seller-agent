@@ -248,7 +248,7 @@ async def _resolve_accepted_negotiation(storage: Any, quote_id: str) -> Optional
     return None
 
 
-async def book_deal(request: Any) -> dict[str, Any]:
+async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, Any]:
     """Book a deal from a previously issued quote (``DealBookingRequestModel``).
 
     Validates the quote, generates a Deal ID, and returns confirmed terms.
@@ -395,6 +395,8 @@ async def book_deal(request: Any) -> dict[str, Any]:
     )
 
     deal_data = deal.model_dump(mode="json")
+    if buyer_id:
+        deal_data["buyer_id"] = buyer_id
 
     # Freeze the audience plan onto the deal record + compute per-role match
     # summary (proposal §5.1 Step 2 + wire-format §6.5). Both fields are added
@@ -427,6 +429,12 @@ async def book_deal(request: Any) -> dict[str, Any]:
     await _emit_deal_created(deal_data, source="quote")
 
     return deal_data
+
+
+def _owner_of(buyer_context: Any) -> Optional[str]:
+    """The buyer that owns a deal booked under ``buyer_context``, if it has an identity."""
+    key = buyer_context.get_pricing_key()
+    return None if key == "public" else key
 
 
 async def get_deal(deal_id: str) -> dict[str, Any]:
@@ -684,6 +692,7 @@ async def create_deal_from_template(
         "flight_start": flight_start,
         "flight_end": flight_end,
         "buyer_tier": buyer_context.effective_tier.value,
+        "buyer_id": _owner_of(buyer_context),
         "notes": request.notes,
         "created_at": now.isoformat() + "Z",
         "activation_instructions": {

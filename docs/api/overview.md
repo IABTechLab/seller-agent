@@ -146,6 +146,22 @@ Registry reads are public; mutations require an operator credential.
 | POST | `/api/v1/deals` | Book a deal from a previously issued quote |
 | GET | `/api/v1/deals` | List stored deals (operator; optional wire-status filter) |
 | GET | `/api/v1/deals/{deal_id}` | Get the current status of a deal |
+| POST | `/api/v1/deals/{deal_id}/cancel` | Cancel all or part of a deal (booking buyer or operator) |
+| POST | `/api/v1/deals/{deal_id}/makegoods` | Request makegood inventory (booking buyer or operator) |
+| GET | `/api/v1/deals/{deal_id}/makegoods` | List a deal's makegood requests (booking buyer or operator) |
+
+### Cancellation and makegoods
+
+Only the buyer that booked a deal, or the seller's operator, can cancel it or request makegoods. The booking buyer is recorded on the deal when it is booked from a quote or a template; for deals booked before that, it is the buyer the deal's quote was issued to. A deal with no recorded buyer (curated deals, older template deals) can only be changed by the operator. Anyone else gets 403 `buyer_mismatch`; no key gets 401.
+
+`POST /api/v1/deals/{deal_id}/cancel` takes `{"cancel_pct": 0-1, "reason": "...", "effective_date": "YYYY-MM-DD", "idempotency_key": "..."}` (the last two optional; `effective_date` defaults to today, UTC):
+
+- `cancel_pct: 1.0` effective today sets the deal to `cancelled`. With a later `effective_date` the deal stays live and its flight ends the day before.
+- A smaller `cancel_pct` reduces the deal's remaining impressions by that share.
+- A deal's `cancellation_window_days` notice period is enforced: an earlier `effective_date` gets 422 `cancellation_window`.
+- A deal already closed (`deprecated`, `expired`, `completed`, `failed`) or whose flight has ended gets 409. Repeating a full cancellation returns the existing one; an `idempotency_key` makes any retry return the original result.
+
+`POST /api/v1/deals/{deal_id}/makegoods` takes `{"shortfall_grps", "original_daypart", "target_demo", "preferred_dayparts", "notes", "idempotency_key"}` and returns 202 with the recorded request (`status: "pending_review"`) for the operator to act on. Replacement inventory is offered separately. Cancelled, deprecated, expired and failed deals get 409.
 
 ## Orders
 
