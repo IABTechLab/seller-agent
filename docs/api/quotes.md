@@ -139,3 +139,9 @@ curl http://localhost:8000/api/v1/quotes/qt-a1b2c3d4e5f6
 1. **available** --- Active, can be booked into a deal
 2. **booked** --- Converted into a deal via `POST /api/v1/deals`
 3. **expired** --- TTL elapsed (24 hours), returns 410 on retrieval
+
+### Booking a quote once
+
+A quote books exactly one deal, even when requests race for it across workers or replicas. Booking claims the quote (`available` → `booked`, with the new `deal_id`) by an atomic compare-and-set before the deal is written, so every other concurrent booking of it gets `409 quote_already_booked`. If writing the deal fails, the claim is undone and the quote is `available` again.
+
+`POST /api/v1/deals` also claims its `idempotency_key` before booking. While that booking is in flight, another request with the same key and body gets `409 idempotency_in_progress` with `Retry-After: 1`; retrying after it finishes returns the booked deal. The same key with a different body is `409 idempotency_conflict`. A booking that fails releases the key, and an in-flight claim expires after 60 seconds if its worker dies.

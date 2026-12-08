@@ -73,6 +73,7 @@ from ad_seller.models.buyer_identity import AccessTier, BuyerIdentity  # noqa: E
 from ad_seller.models.core import DealType, PricingModel  # noqa: E402
 from ad_seller.models.flow_state import ProductDefinition  # noqa: E402
 from ad_seller.registry.agent_registry import AgentRegistryService  # noqa: E402
+from ad_seller.storage.base import StorageBackend  # noqa: E402
 from ad_seller.storage.trust_verifications import TrustVerificationStore  # noqa: E402
 
 BUYER_URL = "https://buyer.example.com"
@@ -158,6 +159,13 @@ def mock_storage():
     storage.set_negotiation = AsyncMock(
         side_effect=lambda pid, data: store.__setitem__(f"negotiation:{pid}", data)
     )
+    storage.set_if_absent = AsyncMock(
+        side_effect=lambda k, v, ttl=None: k not in store and not store.__setitem__(k, v)
+    )
+    storage.compare_and_set = AsyncMock(
+        side_effect=lambda k, old, new: store.get(k) == old and not store.__setitem__(k, new)
+    )
+    storage.update_atomically = lambda *a, **kw: StorageBackend.update_atomically(storage, *a, **kw)
     storage._store = store
     return storage
 

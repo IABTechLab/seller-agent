@@ -136,6 +136,20 @@ class SQLiteBackend(StorageBackend):
             await self._connection.commit()
             return cursor.rowcount == 1
 
+    async def set_if_absent(self, key: str, value: Any, ttl: Optional[int] = None) -> bool:
+        if not self._connection:
+            raise RuntimeError("Storage not connected. Call connect() first.")
+        now = time.time()
+        async with self._connection.execute(
+            "INSERT INTO kv_store (key, value, expires_at) VALUES (?, ?, ?) "
+            "ON CONFLICT (key) DO UPDATE SET value = excluded.value, "
+            "expires_at = excluded.expires_at "
+            "WHERE kv_store.expires_at IS NOT NULL AND kv_store.expires_at <= ?",
+            (key, json.dumps(value), now + ttl if ttl else None, now),
+        ) as cursor:
+            await self._connection.commit()
+            return bool(cursor.rowcount == 1)
+
     async def delete(self, key: str) -> bool:
         """Delete a key. Returns True if key existed."""
         if not self._connection:

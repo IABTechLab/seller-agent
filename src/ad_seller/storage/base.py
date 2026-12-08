@@ -4,7 +4,11 @@
 """Base storage backend interface."""
 
 from abc import ABC, abstractmethod
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+
+
+class AtomicUpdateConflict(Exception):
+    """An atomic update kept losing to concurrent writers of the same key."""
 
 
 def negotiation_by_quote_key(quote_id: str) -> str:
@@ -53,6 +57,40 @@ class StorageBackend(ABC):
         a get/set fallback cannot safely protect external side effects.
         """
         raise NotImplementedError("This storage backend does not support atomic updates")
+
+    async def set_if_absent(self, key: str, value: Any, ttl: Optional[int] = None) -> bool:
+        """Atomically store a value only if the key is missing or expired.
+
+        Return True if this call stored it. Backends must implement this
+        atomically across connections, like ``compare_and_set``.
+        """
+        raise NotImplementedError("This storage backend does not support atomic creates")
+
+    async def update_atomically(
+        self,
+        key: str,
+        update: Callable[[Any], Any],
+        ttl: Optional[int] = None,
+        attempts: int = 20,
+    ) -> Any:
+        """Replace the value under ``key`` with ``update(current)``, atomically.
+
+        ``current`` is None when the key is missing; the first write is then
+        created with ``ttl``. A lost race re-reads and re-applies ``update``,
+        so it must be a pure function of ``current``. Returns the stored value.
+
+        Raises:
+            AtomicUpdateConflict: every attempt lost to a concurrent writer.
+        """
+        for _ in range(attempts):
+            current = await self.get(key)
+            new = update(current)
+            if current is None:
+                if await self.set_if_absent(key, new, ttl=ttl):
+                    return new
+            elif await self.compare_and_set(key, current, new):
+                return new
+        raise AtomicUpdateConflict(f"Gave up updating '{key}' after {attempts} attempts")
 
     @abstractmethod
     async def delete(self, key: str) -> bool:
