@@ -177,6 +177,11 @@ The seller prices in one currency, set by `DEFAULT_CURRENCY`. Products, packages
 - A buyer `target_cpm` on `POST /api/v1/quotes`, or a `buyer_price` on `POST /api/v1/negotiations/messages`, in another currency is rejected with HTTP 400 `unsupported_capability` (`capability: "currency:<code>"`).
 - An invalid `DEFAULT_CURRENCY` (for example `EURO`) stops the seller at startup.
 
+Deals booked from a quote, a template or a curator are priced and stored in the seller currency, and price text in rationales, counter-offers and errors uses it (`$12.50` for USD, `12.50 GBP` otherwise). A deal's currency is fixed when it is booked:
+
+- DSP exports (`GET /api/v1/deals/export`, all formats) and the IAB Deals API push label each deal with its own stored currency. Deals stored before deals carried a currency are reported as USD, the only currency they could have been priced in.
+- A migrated deal keeps the old deal's currency when it keeps the old price; a new `max_cpm` is in the seller currency. A push with an explicit `price` is likewise in the seller currency.
+
 Changing `DEFAULT_CURRENCY` does not relabel stored records. Re-enter the rate card and re-sync inventory in the new currency; stored rate card entries in the old currency are ignored.
 
 ## Yield Optimization

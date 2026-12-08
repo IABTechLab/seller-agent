@@ -16,6 +16,8 @@ from typing import Any, Optional
 
 from fastapi import HTTPException
 
+from ..models.currency import format_price, seller_currency
+
 logger = logging.getLogger(__name__)
 
 
@@ -505,14 +507,14 @@ async def apply_terminal_action(
                     seller_price=seller_price,
                     action=NegotiationAction(action),
                     rationale=(
-                        f"Buyer accepted at ${seller_price:.2f} CPM."
+                        f"Buyer accepted at {format_price(seller_price, seller_currency())} CPM."
                         if action == "accept"
                         else "Buyer declined (walk-away)."
                     ),
                     # Same text on both: the buyer's own terminal move
                     # discloses no seller guardrail.
                     buyer_rationale=(
-                        f"Buyer accepted at ${seller_price:.2f} CPM."
+                        f"Buyer accepted at {format_price(seller_price, seller_currency())} CPM."
                         if action == "accept"
                         else "Buyer declined (walk-away)."
                     ),

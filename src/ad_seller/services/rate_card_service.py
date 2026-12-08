@@ -41,6 +41,8 @@ manufacture one for a product the catalog declares has no price.
 import logging
 from typing import Any, Optional
 
+from ..models.currency import format_price, seller_currency
+
 logger = logging.getLogger(__name__)
 
 RATE_CARD_STORAGE_KEY = "rate_card:current"
@@ -129,20 +131,20 @@ def _apply_override(
     effective_floor = _effective_floor_cpm(floor_cpm)
     if override_cpm < effective_floor:
         logger.info(
-            "Rate card override for product %s (%s): $%.2f is below floor $%.2f; clamped to floor.",
+            "Rate card override for product %s (%s): %s is below floor %s; clamped to floor.",
             product_id,
             inventory_type,
-            override_cpm,
-            effective_floor,
+            format_price(override_cpm, seller_currency()),
+            format_price(effective_floor, seller_currency()),
         )
         return effective_floor
 
     logger.info(
-        "Rate card override applied for product %s (%s): catalog base $%.2f -> $%.2f.",
+        "Rate card override applied for product %s (%s): catalog base %s -> %s.",
         product_id,
         inventory_type,
-        catalog_cpm,
-        override_cpm,
+        format_price(catalog_cpm, seller_currency()),
+        format_price(override_cpm, seller_currency()),
     )
     return override_cpm
 

@@ -111,8 +111,8 @@ class TestStoredDealCpm:
         ],
     )
     def test_dv360_money_keeps_the_fraction(self, cpm, units, nanos):
-        assert deal_service._dv360_money(cpm) == {
-            "currencyCode": "USD",
+        assert deal_service._dv360_money(cpm, "GBP") == {
+            "currencyCode": "GBP",
             "units": units,
             "nanos": nanos,
         }

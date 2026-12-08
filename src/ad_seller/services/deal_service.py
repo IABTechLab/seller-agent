@@ -20,6 +20,8 @@ from typing import Any, Optional
 
 from fastapi import HTTPException
 
+from ..models.currency import format_price, seller_currency
+
 logger = logging.getLogger(__name__)
 
 # Dedicated logger for booking-time forensic events. Per proposal §5.1 Step 2
@@ -338,7 +340,7 @@ async def book_deal(request: Any) -> dict[str, Any]:
                 "final_cpm": agreed_cpm,
                 "rationale": (
                     f"{quote['pricing'].get('rationale', '')} | Negotiated to "
-                    f"${agreed_cpm:.2f} CPM ({negotiation.get('negotiation_id')})"
+                    f"{format_price(agreed_cpm, seller_currency())} CPM ({negotiation.get('negotiation_id')})"
                 ).strip(" |"),
             },
         }
@@ -658,7 +660,7 @@ async def create_deal_from_template(
             status_code=422,
             detail={
                 "error": "below_floor_price",
-                "message": f"Buyer max CPM ${request.max_cpm:.2f} is below seller minimum ${final_cpm:.2f}.",
+                "message": f"Buyer max CPM {format_price(request.max_cpm, seller_currency())} is below seller minimum {format_price(final_cpm, seller_currency())}.",
                 "seller_minimum_cpm": final_cpm,
                 "buyer_max_cpm": request.max_cpm,
                 "product_id": request.product_id,
@@ -679,7 +681,7 @@ async def create_deal_from_template(
         "status": DealBookingStatus.CONFIRMED.value,
         "product_id": request.product_id,
         "actual_price_cpm": final_cpm,
-        "currency": "USD",
+        "currency": seller_currency(),
         "impressions": request.impressions,
         "flight_start": flight_start,
         "flight_end": flight_end,
@@ -934,9 +936,19 @@ def _stored_deal_cpm(deal: dict[str, Any]) -> Optional[float]:
     return deal.get("total_cpm")
 
 
-def _dv360_money(cpm: Optional[float]) -> dict[str, Any]:
+def _stored_deal_currency(deal: dict[str, Any]) -> str:
+    """The currency a stored deal is priced in.
+
+    Records written before deals carried a currency were all priced in USD.
+    """
+    pricing = deal.get("pricing")
+    pricing_currency = pricing.get("currency") if isinstance(pricing, dict) else None
+    return deal.get("currency") or pricing_currency or "USD"
+
+
+def _dv360_money(cpm: Optional[float], currency: str) -> dict[str, Any]:
     units, nanos = divmod(round((cpm or 0) * 1_000_000_000), 1_000_000_000)
-    return {"currencyCode": "USD", "units": str(units), "nanos": nanos}
+    return {"currencyCode": currency, "units": str(units), "nanos": nanos}
 
 
 async def export_deals(format: str = "generic", status: Optional[str] = None) -> dict[str, Any]:
@@ -956,7 +968,7 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
                     if d.get("deal_type") == "PD"
                     else "PrivateAuction",
                     "BidFloor": _stored_deal_cpm(d) or 0,
-                    "Currency": "USD",
+                    "Currency": _stored_deal_currency(d),
                     "Status": "Active" if d.get("status") == "confirmed" else "Inactive",
                 }
                 for d in all_deals
@@ -971,7 +983,7 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
                     "dealId": d.get("deal_id"),
                     "displayName": f"Deal {d.get('deal_id')}",
                     "dealType": d.get("deal_type", "PD"),
-                    "fixedCpm": _dv360_money(_stored_deal_cpm(d)),
+                    "fixedCpm": _dv360_money(_stored_deal_cpm(d), _stored_deal_currency(d)),
                     "status": "ACCEPTED" if d.get("status") == "confirmed" else "PENDING",
                 }
                 for d in all_deals
@@ -989,7 +1001,7 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
                     if d.get("deal_type") in ("PG", "PD")
                     else "SECOND_PRICE",
                     "priceAmount": _stored_deal_cpm(d) or 0,
-                    "priceCurrency": "USD",
+                    "priceCurrency": _stored_deal_currency(d),
                 }
                 for d in all_deals
             ],
@@ -1006,7 +1018,7 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
                         d.get("deal_type"), d.get("deal_type")
                     ),
                     "floor_price": _stored_deal_cpm(d) or 0,
-                    "currency": "USD",
+                    "currency": _stored_deal_currency(d),
                     "active": d.get("status") == "confirmed",
                 }
                 for d in all_deals
@@ -1042,11 +1054,13 @@ async def push_deal_to_buyers(request: Any) -> dict[str, Any]:
     # Build IAB Deal object
     deal_type = request.deal_type or (stored_deal or {}).get("deal_type", "PD")
     price = request.price or _stored_deal_cpm(stored_deal or {}) or 0
+    currency = seller_currency() if request.price else _stored_deal_currency(stored_deal or {})
 
     deal_obj = service.build_deal_object(
         deal_id=request.deal_id,
         deal_type=deal_type,
         price=price,
+        currency=currency,
         name=request.name or (stored_deal or {}).get("name"),
         impressions=request.impressions or (stored_deal or {}).get("impressions"),
         flight_start=request.flight_start or (stored_deal or {}).get("flight_start"),
@@ -1504,7 +1518,7 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
             status_code=422,
             detail={
                 "error": "below_curated_floor",
-                "message": f"Buyer max CPM ${request.max_cpm:.2f} is below curated price ${curated_deal.total_cpm:.2f} (base ${base_cpm:.2f} + curator fee ${curated_deal.curator_fee_cpm:.2f}).",
+                "message": f"Buyer max CPM {format_price(request.max_cpm, seller_currency())} is below curated price {format_price(curated_deal.total_cpm, seller_currency())} (base {format_price(base_cpm, seller_currency())} + curator fee {format_price(curated_deal.curator_fee_cpm, seller_currency())}).",
                 "base_cpm": base_cpm,
                 "curator_fee_cpm": curated_deal.curator_fee_cpm,
                 "total_cpm": curated_deal.total_cpm,
@@ -1554,7 +1568,7 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
         "base_cpm": base_cpm,
         "curator_fee_cpm": curated_deal.curator_fee_cpm,
         "total_cpm": curated_deal.total_cpm,
-        "currency": "USD",
+        "currency": seller_currency(),
         "impressions": request.impressions,
         "flight_start": flight_start,
         "flight_end": flight_end,
@@ -1586,7 +1600,7 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
             "base_cpm": base_cpm,
             "curator_fee_cpm": curated_deal.curator_fee_cpm,
             "total_cpm": curated_deal.total_cpm,
-            "currency": "USD",
+            "currency": deal_data["currency"],
         },
         "curator": {
             "curator_id": curator.curator_id,
@@ -1642,7 +1656,6 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
 
     old_product = old_deal.get("product") if isinstance(old_deal.get("product"), dict) else {}
     old_terms = old_deal.get("terms") if isinstance(old_deal.get("terms"), dict) else {}
-    old_pricing = old_deal.get("pricing") if isinstance(old_deal.get("pricing"), dict) else {}
 
     new_deal = {
         "deal_id": new_deal_id,
@@ -1652,7 +1665,7 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         or old_deal.get("product_id")
         or old_product.get("product_id"),
         "actual_price_cpm": request.max_cpm or _stored_deal_cpm(old_deal),
-        "currency": old_deal.get("currency") or old_pricing.get("currency") or "USD",
+        "currency": seller_currency() if request.max_cpm else _stored_deal_currency(old_deal),
         "impressions": request.impressions
         or old_deal.get("impressions")
         or old_terms.get("impressions"),

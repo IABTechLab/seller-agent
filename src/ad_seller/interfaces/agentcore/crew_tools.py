@@ -32,6 +32,8 @@ import httpx
 from crewai.tools import BaseTool
 from pydantic import BaseModel, Field
 
+from ...models.currency import seller_currency
+
 logger = logging.getLogger(__name__)
 
 _BASE_URL = os.environ.get("SELLER_AGENT_URL", "http://localhost:8001")
@@ -413,14 +415,14 @@ class CreateDealTool(BaseTool):
                 "cpm": round(final_cpm, 2),
                 "impressions": total_impressions,
                 "total_cost": round(total_cost, 2),
-                "currency": "USD",
+                "currency": seller_currency(),
                 "start_date": now.strftime("%Y-%m-%d"),
                 "end_date": (now + timedelta(days=30)).strftime("%Y-%m-%d"),
                 "created_at": now.isoformat(),
                 "openrtb_params": {
                     "id": deal_id,
                     "bidfloor": round(final_cpm, 2),
-                    "bidfloorcur": "USD",
+                    "bidfloorcur": seller_currency(),
                     "at": 3 if dt_str in ("PG", "PD") else 1,
                 },
                 "activation_instructions": {
