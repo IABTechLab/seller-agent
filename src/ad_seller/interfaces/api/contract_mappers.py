@@ -53,7 +53,11 @@ from iab_agentic_primitives.protocol import (
 )
 from iab_agentic_primitives.protocol.errors import ErrorCode, ErrorDetail
 
-from ...services.deals_api import with_derived_auction_type
+from ...services.deals_api import (
+    build_openrtb_deal_params,
+    deal_type_code,
+    with_derived_auction_type,
+)
 
 # ---------------------------------------------------------------------------
 # Scalar helpers
@@ -350,6 +354,28 @@ def internal_deal_status_to_wire(status: Any) -> DealStatus:
         ) from None
 
 
+def _deal_openrtb_params(data: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """A deal's OpenRTB parameters, derived for flat records stored without them.
+
+    Template and migrated deals booked before their parameters were stored
+    get them from their deal type and price at read time; storage is not
+    rewritten. Deals with an unknown deal type or no price get none.
+    """
+    params = data.get("openrtb_params")
+    if params:
+        return with_derived_auction_type(params, data["deal_type"])
+    price = data.get("actual_price_cpm")
+    if price is None or deal_type_code(data["deal_type"]) is None:
+        return None
+    return build_openrtb_deal_params(
+        data["deal_id"],
+        data["deal_type"],
+        price,
+        currency=data.get("currency") or "USD",
+        guaranteed_impressions=data.get("impressions"),
+    )
+
+
 def internal_deal_to_shared_deal(data: dict[str, Any]) -> Deal:
     """Build the shared :class:`Deal` primitive from the internal deal dict."""
     # Template bookings store flat fields. Preserve nested quote-booked
@@ -369,6 +395,7 @@ def internal_deal_to_shared_deal(data: dict[str, Any]) -> Deal:
             "impressions": data.get("impressions"),
             "flight_start": data.get("flight_start"),
             "flight_end": data.get("flight_end"),
+            "guaranteed": data.get("guaranteed", deal_type_code(data["deal_type"]) == "PG"),
         }
     return Deal(
         deal_id=data["deal_id"],
@@ -386,9 +413,7 @@ def internal_deal_to_shared_deal(data: dict[str, Any]) -> Deal:
         seller_id=data.get("seller_id"),
         expires_at=_parse_dt(data.get("expires_at")),
         activation_instructions=data.get("activation_instructions", {}) or {},
-        openrtb_params=_openrtb_to_shared(
-            with_derived_auction_type(data.get("openrtb_params"), data["deal_type"])
-        ),
+        openrtb_params=_openrtb_to_shared(_deal_openrtb_params(data)),
         created_at=_parse_dt(data.get("created_at")) or datetime.now(),
     )
 

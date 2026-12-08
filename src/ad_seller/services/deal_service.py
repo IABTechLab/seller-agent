@@ -694,6 +694,7 @@ async def create_deal_from_template(
             "xandr": f"In Xandr, navigate to Deals and enter Deal ID: {deal_id}",
         },
     }
+    deal_data.update(_template_deal_openrtb(deal_id, deal_type_str, final_cpm, deal_data))
 
     # Build schain for the deal response
     deal_data["schain"] = _build_seller_schain()
@@ -734,6 +735,24 @@ def _normalize_deal_type_code(raw: str) -> Optional[str]:
     Returns ``None`` when ``raw`` matches none of the accepted spellings.
     """
     return _DEAL_TYPE_ALIASES.get(raw.upper())
+
+
+def _template_deal_openrtb(
+    deal_id: str, deal_type: str, price: float, deal_data: dict[str, Any]
+) -> dict[str, Any]:
+    """``guaranteed`` and OpenRTB deal parameters for a template-booked deal."""
+    from .deals_api import build_openrtb_deal_params
+
+    return {
+        "guaranteed": deal_type == "PG",
+        "openrtb_params": build_openrtb_deal_params(
+            deal_id,
+            deal_type,
+            price,
+            currency=deal_data["currency"],
+            guaranteed_impressions=deal_data.get("impressions"),
+        ),
+    }
 
 
 def _build_seller_schain() -> dict[str, Any]:

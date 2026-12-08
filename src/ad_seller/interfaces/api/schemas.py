@@ -465,6 +465,8 @@ class DealFromTemplateResponse(BaseModel):
     flight_end: str
     buyer_tier: str
     activation_instructions: dict[str, str]
+    guaranteed: bool = False
+    openrtb_params: Optional[dict[str, Any]] = None
     schain: Optional[dict[str, Any]] = None
     created_at: str
 

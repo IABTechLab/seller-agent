@@ -160,6 +160,7 @@ Where `ext` appears:
 | Stored deal record | Yes |
 | `GET /api/v1/deals/export?format=generic` (and the MCP `export_deals` tool) | Yes |
 | Legacy `POST /deals` response | Yes |
+| `POST /api/v1/deals/from-template` response (and the MCP `create_deal_from_template` tool) | Yes |
 | `POST /api/v1/deals/push` (IAB Deal object `openrtb_params`) | Yes |
 | `POST /api/v1/deals` booking response | No |
 | `GET /api/v1/deals` and `GET /api/v1/deals/{deal_id}` | No |
@@ -168,6 +169,11 @@ The last two use the shared `DealBookingResponse` from `iab-agentic-primitives`,
 whose `OpenRTBParams` has no `ext` field, so `ext` is dropped there. The
 guaranteed count is still on those responses as `deal.terms.impressions`.
 Carrying `ext` there needs an `ext` field on the shared `OpenRTBParams`.
+
+Deals booked from a template store their OpenRTB parameters and a `guaranteed`
+flag like quote-booked deals. Template or migrated deals stored before that
+read back with parameters and `terms.guaranteed` derived from their deal type
+and price; the stored record is not rewritten.
 
 ## Orders
 

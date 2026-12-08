@@ -709,6 +709,8 @@ async def create_deal_from_template(
             "flight_end": deal_data["flight_end"],
             "buyer_tier": deal_data["buyer_tier"],
             "activation_instructions": deal_data["activation_instructions"],
+            "guaranteed": deal_data["guaranteed"],
+            "openrtb_params": deal_data["openrtb_params"],
             "schain": deal_data["schain"],
             "created_at": deal_data["created_at"],
         }
