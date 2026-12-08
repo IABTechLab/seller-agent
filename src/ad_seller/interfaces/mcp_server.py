@@ -509,32 +509,103 @@ async def create_package(
     floor_price: float,
     description: str = "",
     is_featured: bool = False,
+    product_ids: str = "",
 ) -> str:
-    """Create a new curated package in the media kit."""
+    """Create a new curated package in the media kit.
+
+    The package is created active, so buyers see it in list_packages and the
+    media kit straight away (the same as POST /packages). Its placements are
+    the products named in product_ids (comma-separated), or, when product_ids
+    is empty, every catalog product of inventory_type.
+    """
     denied = await _deny_unless_operator()
     if denied:
         return denied
 
     import uuid
 
-    from ..models.media_kit import Package, PackageLayer
+    from ..events.helpers import emit_event
+    from ..events.models import EventType
+    from ..models.flow_state import ProductDefinition
+    from ..models.media_kit import (
+        Package,
+        PackageLayer,
+        PackagePlacement,
+        PackageStatus,
+        default_ad_formats,
+        default_device_types,
+    )
+
+    storage = await _get_storage()
+    catalog = (await _static_catalog())["products"]
+    requested = [pid.strip() for pid in product_ids.split(",") if pid.strip()]
+    unresolved: list[str] = []
+    if requested:
+        # Catalog first, then products the negotiation flow persisted (same
+        # resolution order as POST /packages).
+        products = []
+        for pid in requested:
+            prod = catalog.get(pid)
+            if prod is None:
+                data = await storage.get_product(pid)
+                if data:
+                    prod = ProductDefinition(**data)
+            if prod is None:
+                unresolved.append(pid)
+            else:
+                products.append(prod)
+        if not products:
+            return json.dumps({"error": f"None of the product_ids were found: {unresolved}"})
+    else:
+        products = [p for p in catalog.values() if p.inventory_type == inventory_type]
+        if not products:
+            available = sorted({p.inventory_type for p in catalog.values()})
+            return json.dumps(
+                {
+                    "error": (
+                        f"No catalog products have inventory_type '{inventory_type}'. "
+                        f"Available: {available}. Or pass product_ids."
+                    )
+                }
+            )
 
     package = Package(
         package_id=f"pkg-{uuid.uuid4().hex[:8]}",
         name=name,
         description=description,
         layer=PackageLayer.CURATED,
+        status=PackageStatus.ACTIVE,
+        placements=[
+            PackagePlacement(
+                product_id=prod.product_id,
+                product_name=prod.name,
+                ad_formats=default_ad_formats(prod.inventory_type),
+                device_types=default_device_types(prod.inventory_type),
+            )
+            for prod in products
+        ],
         base_price=base_price,
         floor_price=floor_price,
         is_featured=is_featured,
     )
 
-    storage = await _get_storage()
-    await storage.set_package(package.package_id, package.model_dump(mode="json"))
-
-    return json.dumps(
-        {"status": "created", "package_id": package.package_id, "name": name}, indent=2
+    service = await _media_kit_service()
+    created = await service.create_package(package)
+    await emit_event(
+        event_type=EventType.PACKAGE_CREATED,
+        payload={"package_id": created.package_id, "name": created.name, "layer": "curated"},
     )
+
+    result: dict[str, Any] = {
+        "status": "created",
+        "package_id": created.package_id,
+        "name": name,
+        "package_status": created.status.value,
+        "product_ids": [p.product_id for p in created.placements],
+    }
+    if unresolved:
+        result["unresolved_product_ids"] = unresolved
+    return json.dumps(result, indent=2)
 
 
 # =============================================================================
@@ -1076,18 +1147,19 @@ async def set_approval_gates(
     if denied:
         return denied
 
-    _update_env("APPROVAL_GATE_ENABLED", str(enabled).lower())
-    if required_flows:
-        _update_env("APPROVAL_REQUIRED_FLOWS", required_flows)
-    _update_env("APPROVAL_TIMEOUT_HOURS", str(timeout_hours))
+    flows = ",".join(f.strip() for f in required_flows.split(",") if f.strip())
+    _apply_setting("APPROVAL_GATE_ENABLED", "approval_gate_enabled", enabled)
+    if flows:
+        _apply_setting("APPROVAL_REQUIRED_FLOWS", "approval_required_flows", flows)
+    _apply_setting("APPROVAL_TIMEOUT_HOURS", "approval_timeout_hours", timeout_hours)
 
     return json.dumps(
         {
             "status": "updated",
             "enabled": enabled,
-            "required_flows": required_flows or "(unchanged)",
+            "required_flows": flows or "(unchanged)",
             "timeout_hours": timeout_hours,
-            "note": "Restart the server for changes to take effect.",
+            "note": "Applied now. Also saved to .env so it survives a restart.",
         }
     )
 
@@ -1837,6 +1909,19 @@ async def list_configurable_flows() -> str:
 # =============================================================================
 # .env file helper
 # =============================================================================
+
+
+def _apply_setting(env_key: str, attr: str, value: Any) -> None:
+    """Apply an operator setting to the running server and persist it.
+
+    ``get_settings()`` is a process-wide ``lru_cache`` singleton and the
+    flows read it at call time, so updating that object makes the change
+    live immediately. Writing ``.env`` keeps it after a restart. Before this,
+    ``set_approval_gates`` only wrote ``.env``, so nothing changed until a
+    restart.
+    """
+    _update_env(env_key, str(value).lower() if isinstance(value, bool) else str(value))
+    setattr(_get_settings(), attr, value)
 
 
 def _update_env(key: str, value: str) -> None:
