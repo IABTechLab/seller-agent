@@ -105,8 +105,15 @@ _LIVE_ATTRS = (
 
 @pytest.fixture
 def live_settings(tmp_path, monkeypatch):
-    """The real cached settings, restored afterwards; .env written to tmp."""
+    """The real cached settings, restored afterwards; .env written to tmp.
+
+    The approval variables are cleared from the process environment: other
+    test modules import the CLI, whose ``load_dotenv`` copies a local .env
+    into it, and the tool reports environment overrides.
+    """
     monkeypatch.chdir(tmp_path)
+    for var in ("APPROVAL_GATE_ENABLED", "APPROVAL_REQUIRED_FLOWS", "APPROVAL_TIMEOUT_HOURS"):
+        monkeypatch.delenv(var, raising=False)
     settings = get_settings()
     saved = {a: getattr(settings, a) for a in _LIVE_ATTRS}
     yield settings
@@ -120,21 +127,21 @@ class TestSettingsApplyWithoutRestart:
         live_settings.approval_gate_enabled = False
         live_settings.approval_required_flows = ""
 
-        result = json.loads(
-            await mcp_server.set_approval_gates(True, "proposal_decision, deal_registration", 12)
-        )
+        result = json.loads(await mcp_server.set_approval_gates(True, " proposal_decision ", 12))
 
         assert result["note"].startswith("Applied now")
+        assert "warnings" not in result, result.get("warnings")
+        assert all(c["saved_to_env_file"] for c in result["settings"])
         # Settings are per process: the note must say other workers need a restart.
         assert "worker" in result["note"] and "restart" in result["note"]
         current = get_settings()
         assert current.approval_gate_enabled is True
-        assert current.approval_required_flows == "proposal_decision,deal_registration"
+        assert current.approval_required_flows == "proposal_decision"
         assert current.approval_timeout_hours == 12
 
         env = (tmp_path / ".env").read_text()
         assert "APPROVAL_GATE_ENABLED=true" in env
-        assert "APPROVAL_REQUIRED_FLOWS=proposal_decision,deal_registration" in env
+        assert "APPROVAL_REQUIRED_FLOWS=proposal_decision" in env
         assert "APPROVAL_TIMEOUT_HOURS=12" in env
 
     @pytest.mark.asyncio
@@ -159,9 +166,9 @@ class TestSettingsApplyWithoutRestart:
         live_settings.approval_required_above_value = 0.0
         flow = types.SimpleNamespace(_deal_value=lambda: 1000.0)
 
-        await mcp_server.set_approval_gates(True, "deal_registration, proposal_decision")
+        await mcp_server.set_approval_gates(True, " proposal_decision , ")
 
-        assert get_settings().approval_required_flows == "deal_registration,proposal_decision"
+        assert get_settings().approval_required_flows == "proposal_decision"
         assert ProposalHandlingFlow._approval_required(flow, get_settings()) is True
 
     @pytest.mark.asyncio
@@ -172,3 +179,146 @@ class TestSettingsApplyWithoutRestart:
 
         assert result["required_flows"] == "(unchanged)"
         assert get_settings().approval_required_flows == "proposal_decision"
+
+
+# ---------------------------------------------------------------------------
+# Review follow-up: the gate change can't be silently lost or mislabelled,
+# and a package that goes live has sane terms.
+# ---------------------------------------------------------------------------
+
+
+class TestApprovalGateSettingsAreHonest:
+    @pytest.mark.asyncio
+    async def test_unknown_flow_name_is_rejected_and_nothing_changes(self, live_settings):
+        live_settings.approval_gate_enabled = False
+        live_settings.approval_required_flows = ""
+
+        result = json.loads(
+            await mcp_server.set_approval_gates(True, "deal_registration, proposal_decison")
+        )
+
+        assert result["error"] == "invalid_approval_settings"
+        assert "proposal_decison" in result["problems"][0]
+        assert "proposal_decision" in result["problems"][0]  # lists the known flows
+        assert get_settings().approval_gate_enabled is False
+        assert get_settings().approval_required_flows == ""
+
+    @pytest.mark.asyncio
+    async def test_timeout_under_one_hour_is_rejected(self, live_settings):
+        live_settings.approval_timeout_hours = 24
+        result = json.loads(await mcp_server.set_approval_gates(True, timeout_hours=-5))
+        assert result["error"] == "invalid_approval_settings"
+        assert get_settings().approval_timeout_hours == 24
+
+    @pytest.mark.asyncio
+    async def test_unwritable_env_file_still_applies_and_says_so(self, live_settings, monkeypatch):
+        def read_only(key, value):
+            raise PermissionError(13, "Permission denied", ".env")
+
+        monkeypatch.setattr(mcp_server, "_update_env", read_only)
+        live_settings.approval_gate_enabled = False
+
+        result = json.loads(await mcp_server.set_approval_gates(True, "proposal_decision"))
+
+        assert result["status"] == "updated"
+        assert get_settings().approval_gate_enabled is True
+        assert get_settings().approval_required_flows == "proposal_decision"
+        assert not any(c["saved_to_env_file"] for c in result["settings"])
+        assert any("reverts on restart" in w for w in result["warnings"])
+
+    @pytest.mark.asyncio
+    async def test_environment_override_is_reported(self, live_settings, monkeypatch):
+        monkeypatch.setenv("APPROVAL_GATE_ENABLED", "false")
+
+        result = json.loads(await mcp_server.set_approval_gates(True, "proposal_decision"))
+
+        assert get_settings().approval_gate_enabled is True
+        warning = next(w for w in result["warnings"] if "APPROVAL_GATE_ENABLED" in w)
+        assert "wins on restart" in warning
+
+    @pytest.mark.asyncio
+    async def test_matching_environment_value_is_not_a_warning(self, live_settings, monkeypatch):
+        monkeypatch.setenv("APPROVAL_GATE_ENABLED", "true")
+        result = json.loads(await mcp_server.set_approval_gates(True, "proposal_decision"))
+        assert not any("APPROVAL_GATE_ENABLED" in w for w in result.get("warnings", []))
+
+    @pytest.mark.asyncio
+    async def test_known_flows_are_listed(self):
+        result = json.loads(await mcp_server.list_configurable_flows())
+        assert "proposal_decision" in result["approval_gates"]["known_flows"]
+
+    @pytest.mark.asyncio
+    async def test_timeout_setting_reaches_the_approval_gate(self, live_settings):
+        from datetime import datetime, timedelta
+
+        from ad_seller.events.approval import ApprovalGate
+
+        class Store(dict):
+            async def set(self, key, value, ttl=None):
+                self[key] = value
+
+            async def get(self, key):
+                return self.get_item(key)
+
+            def get_item(self, key):
+                return dict.get(self, key)
+
+        live_settings.approval_timeout_hours = 2
+        request = await ApprovalGate(Store()).request_approval(
+            flow_id="f",
+            flow_type="t",
+            gate_name="proposal_decision",
+            context={},
+            flow_state_snapshot={},
+        )
+        assert request.expires_at - datetime.utcnow() < timedelta(hours=2, minutes=1)
+        assert request.expires_at - datetime.utcnow() > timedelta(hours=1, minutes=59)
+
+
+class TestCreatePackageTerms:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name, base, floor, problem",
+        [
+            ("  ", 12.0, 8.0, "name"),
+            ("Bad floor", 5.0, 50.0, "floor_price must not be above"),
+            ("Negative", -5.0, -10.0, "base_price must be greater"),
+            ("Zero floor", 12.0, 0.0, "floor_price must be greater"),
+        ],
+    )
+    async def test_bad_terms_are_rejected_and_nothing_is_published(
+        self, name, base, floor, problem
+    ):
+        before = json.loads(await mcp_server.list_packages())["packages"]
+        result = json.loads(await mcp_server.create_package(name, "display", base, floor))
+
+        assert result["error"] == "invalid_package"
+        assert any(problem in p for p in result["problems"])
+        after = json.loads(await mcp_server.list_packages())["packages"]
+        assert len(after) == len(before)
+
+    @pytest.mark.asyncio
+    async def test_floor_equal_to_base_is_allowed(self):
+        result = json.loads(await mcp_server.create_package(_name("Flat"), "display", 10.0, 10.0))
+        assert result["status"] == "created"
+
+    @pytest.mark.asyncio
+    async def test_mcp_and_rest_share_the_product_lookup(self, monkeypatch):
+        calls = []
+        from ad_seller.services import catalog_service as svc
+
+        real = svc.resolve_product_ids
+
+        async def spy(ids, catalog, storage):
+            calls.append(list(ids))
+            return await real(ids, catalog, storage)
+
+        monkeypatch.setattr(svc, "resolve_product_ids", spy)
+        pid = next(iter(await _catalog()))
+        await mcp_server.create_package(_name("Shared"), "display", 12.0, 8.0, product_ids=pid)
+
+        from ad_seller.interfaces.api.routers import media_kit as router
+        from ad_seller.storage.factory import get_storage
+
+        await router._resolve_package_products([pid], await get_storage())
+        assert calls == [[pid], [pid]]
