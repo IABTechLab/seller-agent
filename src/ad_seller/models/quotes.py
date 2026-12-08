@@ -125,6 +125,12 @@ class QuoteAvailability(BaseModel):
     competing_demand: Optional[str] = None
 
 
+def _configured_seller_id() -> str:
+    from ..config import get_settings, seller_id_or_default
+
+    return seller_id_or_default(get_settings())
+
+
 class QuoteResponse(BaseModel):
     """Non-binding price quote from the seller."""
 
@@ -137,7 +143,7 @@ class QuoteResponse(BaseModel):
     deal_type: str
     buyer_tier: str
     expires_at: str  # ISO 8601
-    seller_id: str = "seller-premium-pub-001"
+    seller_id: str = Field(default_factory=_configured_seller_id)
     created_at: str  # ISO 8601
     deal_id: Optional[str] = None  # Set when quote is booked
 
