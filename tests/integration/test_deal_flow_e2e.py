@@ -12,7 +12,7 @@ from datetime import datetime
 import pytest
 
 import ad_seller.flows.deal_request_flow as deal_request_flow_module
-from ad_seller.models.buyer_identity import BuyerContext, BuyerIdentity
+from ad_seller.models.buyer_identity import AccessTier, BuyerContext, BuyerIdentity
 from ad_seller.models.core import DealType, PricingModel
 from ad_seller.models.flow_state import (
     ProductDefinition,
@@ -552,3 +552,46 @@ async def test_deal_type_is_labelled_readably():
         "create a display deal for 500k impressions", buyer_context=ctx
     )
     assert "Preferred Deal (PD)" in result["response"]
+
+
+class TestSessionBuyerIsVerified:
+    """A session books real deals, so its buyer is verified like POST /api/v1/deals."""
+
+    async def _session_context(self, monkeypatch, api_key_record, **body):
+        from ad_seller.interfaces.api import deps
+        from ad_seller.interfaces.api.routers import sessions
+        from ad_seller.interfaces.api.schemas import CreateSessionRequest
+        from ad_seller.services import session_service
+
+        captured = {}
+
+        async def fake_create_session(buyer_context):
+            captured["context"] = buyer_context
+            return {"session_id": "s-1"}
+
+        async def no_registry(agent_url):
+            return None, None
+
+        monkeypatch.setattr(session_service, "create_session", fake_create_session)
+        monkeypatch.setattr(deps, "_resolve_and_enforce_agent", no_registry)
+        await sessions.create_session(CreateSessionRequest(**body), api_key_record=api_key_record)
+        return captured["context"]
+
+    async def test_claimed_identity_without_a_key_is_public_and_cannot_book(self, monkeypatch):
+        ctx = await self._session_context(monkeypatch, None, agency_id="ag-claimed")
+        assert ctx.effective_tier == AccessTier.PUBLIC
+
+        result = await TestDealRequestFlowE2E()._run_steps(
+            "create a display deal for 500k impressions", buyer_context=ctx
+        )
+        assert result["status"] == "failed"
+        assert result["deal"] is None
+
+    async def test_seller_issued_key_keeps_its_tier(self, monkeypatch):
+        from types import SimpleNamespace
+
+        record = SimpleNamespace(
+            identity=BuyerIdentity(agency_id="ag-001", agency_name="Test Agency")
+        )
+        ctx = await self._session_context(monkeypatch, record)
+        assert ctx.effective_tier == AccessTier.AGENCY
