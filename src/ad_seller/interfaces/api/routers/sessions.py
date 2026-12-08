@@ -12,6 +12,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends
 
+from ....models.buyer_identity import AccessTier, BuyerIdentity
 from ....services import session_service
 from .. import deps
 from ..schemas import CreateSessionRequest, SessionMessageRequest
@@ -25,13 +26,9 @@ async def create_session(
     api_key_record=Depends(deps._get_optional_api_key_record),
 ):
     """Create a new buyer conversation session."""
-    # Enforce agent registry
-    await deps._resolve_and_enforce_agent(request.agent_url)
-
-    # Chat in a session can quote and book real deals, so the buyer is
-    # verified the same way as quotes and POST /api/v1/deals: a seller-issued
-    # API key or a registry-verified agent sets the tier; identity claimed
-    # only in the body is capped at the public tier.
+    # The session's buyer context drives tier pricing in chat answers, so
+    # self-asserted identity floors to PUBLIC unless a seller-issued key or
+    # a registry-verified agent backs it.
     context = await deps._verified_buyer_context(
         endpoint="POST /sessions",
         buyer_tier="advertiser"
@@ -43,6 +40,10 @@ async def create_session(
         api_key_record=api_key_record,
         agent_url=request.agent_url,
     )
+    # The session is indexed by the identity's pricing key, so an
+    # unverified claim floored to PUBLIC must not file it under that buyer.
+    if api_key_record is None and context.effective_tier == AccessTier.PUBLIC:
+        context = context.model_copy(update={"identity": BuyerIdentity()})
 
     return await session_service.create_session(buyer_context=context)
 

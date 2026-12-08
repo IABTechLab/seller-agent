@@ -42,7 +42,9 @@ _DEAL_TYPE_LABELS = {
     DealType.PRIVATE_AUCTION: "Private Auction (PA)",
 }
 
-_NUMBER = r"(\d+(?:[.,]\d+)*)"
+# A volume as written: digits with any of "." "," "e" inside, checked
+# strictly by _volume_value so "1,5 million" or "1.000.000" is never guessed.
+_NUMBER = r"(-?)(\d[\d.,e]*)"
 _MULTIPLIERS = {
     "k": 1_000,
     "thousand": 1_000,
@@ -50,34 +52,86 @@ _MULTIPLIERS = {
     "mm": 1_000_000,
     "million": 1_000_000,
 }
+_PLAIN_INTEGER = re.compile(r"\d+")
+_GROUPED_INTEGER = re.compile(r"\d{1,3}(?:,\d{3})+")
+_DECIMAL = re.compile(r"\d+\.\d+")
+
+# Keywords per catalog inventory type, checked in this order.
+_PRODUCT_TYPE_KEYWORDS: list[tuple[str, str]] = [
+    ("linear_tv", r"\blinear\b|\bbroadcast\b"),
+    ("dooh", r"\bdooh\b|out[-\s]of[-\s]home|\bbillboards?\b"),
+    ("ctv", r"\bctv\b|\bstreaming\b|connected tv|\btv\b"),
+    ("video", r"\bvideo\b|\bpre-?roll\b"),
+    ("mobile_app", r"\bmobile\b|\bapp\b"),
+    ("native", r"\bnative\b"),
+    ("display", r"\bdisplay\b|\bbanners?\b"),
+]
+
+# A date someone wrote, in a form other than YYYY-MM-DD.
+_MONTH = (
+    r"(?:january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug"
+    r"|september|sept|sep|october|oct|november|nov|december|dec)"
+)
+_NOT_VOLUME = r"(?![\d,.]|\s*(?:k|m|mm|thousand|million|impressions|imps|impr)\b)"
+_OTHER_DATE = re.compile(
+    r"\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b"
+    r"|\b\d{4}/\d{1,2}/\d{1,2}\b"
+    r"|\b\d{4}-\d{2}\b(?!-\d)"
+    rf"|\b{_MONTH}\b\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\b{_NOT_VOLUME}"
+    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}\b"
+)
+
+_QUOTE_ID = re.compile(r"\bqt-[0-9a-f]{6,}\b")
+
+
+class RequestParseError(ValueError):
+    """Part of a chat request can't be read safely; the message asks the buyer."""
+
+
+def _volume_value(sign: str, digits: str, multiplier: str) -> int:
+    """The impression count for one written volume, or RequestParseError."""
+    written = f"{sign}{digits}{' ' + multiplier if multiplier else ''}"
+    restate = (
+        f"I couldn't read the volume '{written}'. Please write it as a whole number "
+        "of impressions, like 1500000, 1,500,000 or 1.5 million."
+    )
+    if sign:
+        raise RequestParseError(restate)
+    if _PLAIN_INTEGER.fullmatch(digits):
+        value = float(digits)
+    elif _GROUPED_INTEGER.fullmatch(digits):
+        value = float(digits.replace(",", ""))
+    elif multiplier and _DECIMAL.fullmatch(digits):
+        value = float(digits)
+    else:
+        raise RequestParseError(restate)
+    impressions = value * _MULTIPLIERS.get(multiplier, 1)
+    if impressions < 1 or impressions != int(impressions):
+        raise RequestParseError(restate)
+    return int(impressions)
 
 
 def _parse_request_text(text: str) -> dict[str, Any]:
-    """Pull product type, deal type, volume and flight out of a chat request."""
+    """Pull product type, deal type, volume and flight out of a chat request.
+
+    ``product_type`` is None when the text names no inventory type the
+    catalog uses. Raises RequestParseError for a volume or date it can't
+    read safely, so the buyer is asked instead of a guess being booked.
+    """
     lower = text.lower()
-    parsed: dict[str, Any] = {"product_type": "display", "deal_type": "PD", "impressions": None}
+    parsed: dict[str, Any] = {"product_type": None, "deal_type": "PD", "impressions": None}
 
-    if "linear" in lower or "broadcast" in lower:
-        parsed["product_type"] = "linear_tv"
-    elif (
-        "ctv" in lower
-        or "streaming" in lower
-        or "connected tv" in lower
-        or re.search(r"\btv\b", lower)
-    ):
-        parsed["product_type"] = "ctv"
-    elif "video" in lower:
-        parsed["product_type"] = "video"
-    elif "mobile" in lower or re.search(r"\bapp\b", lower):
-        parsed["product_type"] = "mobile_app"
-    elif "native" in lower:
-        parsed["product_type"] = "native"
+    for product_type, pattern in _PRODUCT_TYPE_KEYWORDS:
+        if re.search(pattern, lower):
+            parsed["product_type"] = product_type
+            break
 
-    # "non-guaranteed" describes a preferred deal, not PG.
+    # "non-guaranteed" describes a preferred deal, not PG. "PA" alone is too
+    # common in ordinary text (a state, a title) to mean private auction.
     guaranteed_text = re.sub(r"\bnon[-\s]?guaranteed\b", "", lower)
     if "guaranteed" in guaranteed_text or re.search(r"\bpg\b", lower):
         parsed["deal_type"] = "PG"
-    elif "private auction" in lower or re.search(r"\bpa\b", lower):
+    elif "private auction" in lower or re.search(r"\bpa\s+deal\b|\(pa\)", lower):
         parsed["deal_type"] = "PA"
 
     volume = re.search(
@@ -90,14 +144,25 @@ def _parse_request_text(text: str) -> dict[str, Any]:
         lower,
     )
     if volume:
-        value = float(volume.group(1).replace(",", ""))
-        parsed["impressions"] = int(value * _MULTIPLIERS.get(volume.group(2) or "", 1))
+        parsed["impressions"] = _volume_value(
+            volume.group(1), volume.group(2).rstrip(".,"), volume.group(3) or ""
+        )
 
     dates = re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", text)
     if dates:
         parsed["flight_start"] = dates[0]
     if len(dates) > 1:
         parsed["flight_end"] = dates[1]
+    other = _OTHER_DATE.search(re.sub(r"\b\d{4}-\d{2}-\d{2}\b", "", lower))
+    if other:
+        raise RequestParseError(
+            f"I couldn't read the date '{other.group(0)}'. Please give flight dates as "
+            "YYYY-MM-DD, for example 2027-02-01 to 2027-02-28."
+        )
+
+    quote_id = _QUOTE_ID.search(lower)
+    if quote_id:
+        parsed["quote_id"] = quote_id.group(0)
     return parsed
 
 
@@ -118,7 +183,7 @@ def _match_product(products: dict[str, Any], text: str, parsed: dict[str, Any]) 
     for product in products.values():
         inventory_type = getattr(product, "inventory_type", "")
         inventory_type = getattr(inventory_type, "value", inventory_type)
-        if str(inventory_type).lower() == parsed["product_type"]:
+        if parsed["product_type"] and str(inventory_type).lower() == parsed["product_type"]:
             return product
     return None
 
@@ -135,6 +200,24 @@ def _detail_message(exc: Exception) -> str:
     if isinstance(detail, dict):
         return str(detail.get("message") or detail.get("error") or detail)
     return str(detail or exc)
+
+
+async def _own_quote(state: Any, quote_id: str) -> Optional[dict[str, Any]]:
+    """The stored quote ``quote_id`` if it was issued to this buyer.
+
+    A buyer can only book its own quotes from chat: the quote history
+    records the pricing key each quote was issued under. Records a
+    failure on ``state`` and returns None otherwise.
+    """
+    from ..services import quote_service
+    from ..storage.factory import get_storage
+    from ..storage.quote_history import QuoteHistoryStore
+
+    history = await QuoteHistoryStore(await get_storage()).get_quote(quote_id)
+    if not history or history.get("buyer_id") != state.buyer_context.get_pricing_key():
+        _fail(state, f"Quote `{quote_id}` wasn't issued to you, so it can't be booked here.")
+        return None
+    return await quote_service.get_quote(quote_id)
 
 
 class DealRequestState(SellerFlowState):
@@ -230,17 +313,40 @@ class DealRequestFlow(Flow[DealRequestState]):
         if self.state.request_type == "deal_request":
             self.state.status = ExecutionStatus.EVALUATING
 
-        parsed = _parse_request_text(self.state.request_text)
+        try:
+            parsed = _parse_request_text(self.state.request_text)
+        except RequestParseError as exc:
+            _fail(self.state, str(exc))
+            return
+
+        if self.state.request_type == "deal_request" and parsed.get("quote_id"):
+            # Booking a quote issued earlier (e.g. once the seller approved it):
+            # the quote already fixes product, price, volume and flight.
+            self.state.parsed_request.update(parsed)
+            return
 
         from ..services import catalog_service
 
         catalog = await catalog_service.get_static_product_catalog()
-        product = _match_product(catalog.get("products", {}), self.state.request_text, parsed)
+        products = catalog.get("products", {})
+        product = _match_product(products, self.state.request_text, parsed)
         if product is None:
+            types = sorted(
+                {
+                    str(getattr(p.inventory_type, "value", p.inventory_type)).replace("_", " ")
+                    for p in products.values()
+                    if getattr(p, "inventory_type", None)
+                }
+            )
+            wanted = (
+                f"No {parsed['product_type'].replace('_', ' ')} product is available in the catalog."
+                if parsed["product_type"]
+                else "I couldn't tell which inventory you want."
+            )
             _fail(
                 self.state,
-                f"No {parsed['product_type'].replace('_', ' ')} product is available in the "
-                "catalog. Ask about our inventory to see what we sell.",
+                f"{wanted} We sell: {', '.join(types)}. "
+                "Name one of these, or a product from the catalog.",
             )
             return
         parsed["product_id"] = product.product_id
@@ -260,6 +366,9 @@ class DealRequestFlow(Flow[DealRequestState]):
 
         if self.state.request_type not in ["deal_request", "inquiry"]:
             return
+
+        if "product_id" not in self.state.parsed_request:
+            return  # booking an existing quote: it is already priced
 
         from fastapi import HTTPException
 
@@ -315,20 +424,25 @@ class DealRequestFlow(Flow[DealRequestState]):
 
         parsed = self.state.parsed_request
         try:
-            catalog = await catalog_service.get_static_product_catalog()
-            quote = await quote_service.create_quote(
-                SimpleNamespace(
-                    product_id=parsed["product_id"],
-                    deal_type=parsed.get("deal_type", "PD"),
-                    impressions=parsed.get("impressions"),
-                    flight_start=parsed.get("flight_start"),
-                    flight_end=parsed.get("flight_end"),
-                    target_cpm=None,
-                    buyer_identity=None,
-                ),
-                self.state.buyer_context,
-                catalog,
-            )
+            if parsed.get("quote_id"):
+                quote = await _own_quote(self.state, parsed["quote_id"])
+                if quote is None:
+                    return
+            else:
+                catalog = await catalog_service.get_static_product_catalog()
+                quote = await quote_service.create_quote(
+                    SimpleNamespace(
+                        product_id=parsed["product_id"],
+                        deal_type=parsed.get("deal_type", "PD"),
+                        impressions=parsed.get("impressions"),
+                        flight_start=parsed.get("flight_start"),
+                        flight_end=parsed.get("flight_end"),
+                        target_cpm=None,
+                        buyer_identity=None,
+                    ),
+                    self.state.buyer_context,
+                    catalog,
+                )
             deal = await deal_service.book_deal(
                 SimpleNamespace(
                     quote_id=quote["quote_id"],
@@ -349,7 +463,7 @@ class DealRequestFlow(Flow[DealRequestState]):
                 f"This deal needs seller approval before a Deal ID is issued. "
                 f"Quote `{quote['quote_id']}` is held"
                 + (f" under approval `{deal['approval_id']}`" if deal.get("approval_id") else "")
-                + ". Ask again once it has been approved."
+                + f". Once it is approved, reply `book quote {quote['quote_id']}` to get the Deal ID."
             )
             self.state.status = ExecutionStatus.PENDING_APPROVAL
             return
@@ -377,6 +491,7 @@ class DealRequestFlow(Flow[DealRequestState]):
         )
         if self.state.deal_output.deal_type == DealType.PRIVATE_AUCTION:
             self.state.deal_output.floor_price = self.state.deal_output.price
+        parsed.setdefault("product_name", (deal.get("product") or {}).get("name"))
         self.state.parsed_request["booked_impressions"] = deal["terms"].get("impressions")
         self.state.parsed_request["quote_id"] = quote["quote_id"]
 

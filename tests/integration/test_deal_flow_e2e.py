@@ -20,6 +20,28 @@ from ad_seller.models.flow_state import (
 
 from .conftest import InMemoryStorage, make_settings
 
+
+@pytest.fixture(autouse=True)
+def default_catalog(monkeypatch):
+    """Pin the seller's default catalog for every test here.
+
+    The chat flow reads ``catalog_service.get_static_product_catalog()``,
+    whose process-wide cache other test modules replace, and which follows
+    ``AD_SERVER_TYPE`` (the CSV catalog has no display or plain video
+    product). Pinning it keeps these tests independent of run order and of
+    the local environment.
+    """
+    from ad_seller.services import catalog_service
+
+    catalog = catalog_service.build_static_product_catalog()
+
+    async def static_catalog():
+        return catalog
+
+    monkeypatch.setattr(catalog_service, "get_static_product_catalog", static_catalog)
+    return catalog
+
+
 # ============================================================================
 # Pricing Engine
 # ============================================================================
@@ -595,3 +617,181 @@ class TestSessionBuyerIsVerified:
         )
         ctx = await self._session_context(monkeypatch, record)
         assert ctx.effective_tier == AccessTier.AGENCY
+
+
+# ============================================================================
+# Chat requests that can't be read safely are asked about, never guessed
+# ============================================================================
+
+_AGENCY = BuyerContext(
+    identity=BuyerIdentity(agency_id="ag-001", agency_name="Test Agency"),
+    is_authenticated=True,
+)
+
+
+class TestChatRequestParsing:
+    @pytest.mark.parametrize(
+        "text, impressions",
+        [
+            ("500k impressions", 500_000),
+            ("500 k impressions", 500_000),
+            ("1,500,000 impressions", 1_500_000),
+            ("1500000 impressions", 1_500_000),
+            ("1.5 million impressions", 1_500_000),
+            ("2m", 2_000_000),
+            ("$50k budget, 2m", 2_000_000),
+        ],
+    )
+    def test_volume(self, text, impressions):
+        parsed = deal_request_flow_module._parse_request_text(f"display {text}")
+        assert parsed["impressions"] == impressions
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "1,5 million impressions",  # decimal comma: 1.5M or 15M?
+            "1.000.000 impressions",  # dotted thousands
+            "1e6 impressions",
+            "-500 impressions",
+            "1.5 impressions",
+        ],
+    )
+    def test_ambiguous_volume_is_asked_about(self, text):
+        with pytest.raises(deal_request_flow_module.RequestParseError, match="volume"):
+            deal_request_flow_module._parse_request_text(f"display {text}")
+
+    @pytest.mark.parametrize(
+        "text",
+        ["display from 01/02/2027", "display for 2025-01", "display march 5 to march 30"],
+    )
+    def test_non_iso_dates_are_asked_about(self, text):
+        with pytest.raises(deal_request_flow_module.RequestParseError, match="YYYY-MM-DD"):
+            deal_request_flow_module._parse_request_text(text)
+
+    @pytest.mark.parametrize("text", ["you may 10k impressions display", "market 5 display"])
+    def test_ordinary_words_are_not_dates(self, text):
+        deal_request_flow_module._parse_request_text(text)
+
+    @pytest.mark.parametrize(
+        "text, product_type",
+        [
+            ("a dooh deal", "dooh"),
+            ("digital out-of-home", "dooh"),
+            ("a display deal", "display"),
+            ("an audio deal", None),
+            ("a deal for 100k impressions", None),
+        ],
+    )
+    def test_product_type(self, text, product_type):
+        parsed = deal_request_flow_module._parse_request_text(text)
+        assert parsed["product_type"] == product_type
+
+    def test_pa_in_ordinary_text_is_not_a_private_auction(self):
+        parsed = deal_request_flow_module._parse_request_text(
+            "our Pittsburgh, PA campaign wants display"
+        )
+        assert parsed["deal_type"] == "PD"
+
+
+class TestChatRequestOutcomes:
+    async def test_unknown_channel_books_nothing(self):
+        result = await TestDealRequestFlowE2E()._run_steps(
+            "book an audio deal for 100k impressions", buyer_context=_AGENCY
+        )
+        assert result["status"] == "failed"
+        assert result["deal"] is None
+        assert "couldn't tell which inventory" in result["response"]
+        assert "display" in result["response"]
+
+    async def test_dooh_reaches_the_dooh_product_not_display(self):
+        # The default DOOH product has no CPM, so it is unpriceable on every
+        # path (REST /pricing included): chat says so instead of booking display.
+        result = await TestDealRequestFlowE2E()._run_steps(
+            "book a dooh deal for 100k impressions", buyer_context=_AGENCY
+        )
+        assert result["deal"] is None
+        assert "Digital Out-of-Home" in result["response"]
+        assert "Display" not in result["response"]
+
+    @pytest.mark.parametrize("volume", ["1,5 million", "1.000.000", "1e6", "-500"])
+    async def test_ambiguous_volume_is_a_reply_not_an_error(self, volume):
+        result = await TestDealRequestFlowE2E()._run_steps(
+            f"book a display deal for {volume} impressions", buyer_context=_AGENCY
+        )
+        assert result["status"] == "failed"
+        assert result["deal"] is None
+        assert "couldn't read the volume" in result["response"]
+
+
+class TestBookingAQuoteFromChat:
+    """After a held booking is approved, the buyer books that quote from chat."""
+
+    async def _quote_for(self, ctx):
+        from types import SimpleNamespace
+
+        from ad_seller.services import catalog_service, quote_service
+
+        catalog = await catalog_service.get_static_product_catalog()
+        product_id = next(
+            pid for pid, p in catalog["products"].items() if p.inventory_type == "display"
+        )
+        return await quote_service.create_quote(
+            SimpleNamespace(
+                product_id=product_id,
+                deal_type="PD",
+                impressions=500_000,
+                flight_start=None,
+                flight_end=None,
+                target_cpm=None,
+                buyer_identity=None,
+            ),
+            ctx,
+            catalog,
+        )
+
+    async def test_held_reply_says_how_to_book(self, monkeypatch):
+        from ad_seller.services import deal_service
+
+        async def held(request):
+            return {"status": "pending_approval", "quote_id": request.quote_id}
+
+        monkeypatch.setattr(deal_service, "book_deal", held)
+        result = await TestDealRequestFlowE2E()._run_steps(
+            "create a display deal for 500k impressions", buyer_context=_AGENCY
+        )
+        assert "reply `book quote qt-" in result["response"]
+
+    async def test_own_quote_is_booked(self):
+        quote = await self._quote_for(_AGENCY)
+        result = await TestDealRequestFlowE2E()._run_steps(
+            f"book quote {quote['quote_id']}", buyer_context=_AGENCY
+        )
+        assert result["deal"] is not None
+        assert result["deal"]["price"] == quote["pricing"]["final_cpm"]
+
+        from ad_seller.services import deal_service
+
+        stored = await deal_service.get_deal(result["deal"]["deal_id"])
+        assert stored["quote_id"] == quote["quote_id"]
+        assert stored["terms"]["impressions"] == 500_000
+
+    async def test_another_buyers_quote_is_refused(self):
+        quote = await self._quote_for(_AGENCY)
+        other = BuyerContext(
+            identity=BuyerIdentity(agency_id="ag-other", agency_name="Other Agency"),
+            is_authenticated=True,
+        )
+        result = await TestDealRequestFlowE2E()._run_steps(
+            f"book quote {quote['quote_id']}", buyer_context=other
+        )
+        assert result["deal"] is None
+        assert "wasn't issued to you" in result["response"]
+
+    async def test_a_booked_quote_is_not_booked_twice(self):
+        quote = await self._quote_for(_AGENCY)
+        text = f"book quote {quote['quote_id']}"
+        first = await TestDealRequestFlowE2E()._run_steps(text, buyer_context=_AGENCY)
+        second = await TestDealRequestFlowE2E()._run_steps(text, buyer_context=_AGENCY)
+        assert first["deal"] is not None
+        assert second["deal"] is None
+        assert "couldn't be created" in second["response"]
