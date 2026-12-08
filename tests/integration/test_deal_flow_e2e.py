@@ -480,6 +480,11 @@ class TestParseRequestText:
             ("2m", 2_000_000),
             ("1.5 million impressions", 1_500_000),
             ("a display deal", None),
+            # Money is not volume.
+            ("a display deal, budget $50k", None),
+            ("a $ 50k display deal", None),
+            ("50k budget for display", None),
+            ("$50k budget, 2m impressions", 2_000_000),
         ],
     )
     def test_volume(self, text, impressions):
@@ -494,6 +499,9 @@ class TestParseRequestText:
             ("a PA deal", "PA"),
             # "pa" inside a word (campaign, package) is not a private auction
             ("a campaign package deal", "PD"),
+            # "non-guaranteed" is a preferred deal, not PG.
+            ("a preferred deal (non-guaranteed)", "PD"),
+            ("a non guaranteed deal", "PD"),
         ],
     )
     def test_deal_type(self, text, deal_type):
@@ -502,6 +510,37 @@ class TestParseRequestText:
     def test_linear_is_not_ctv(self):
         parsed = deal_request_flow_module._parse_request_text("a linear tv deal")
         assert parsed["product_type"] == "linear_tv"
+
+    def test_tv_is_ctv_as_before(self):
+        parsed = deal_request_flow_module._parse_request_text("a TV campaign")
+        assert parsed["product_type"] == "ctv"
+
+
+async def test_booking_held_for_seller_approval_is_reported(monkeypatch):
+    """With the seller's approval gate on, book_deal returns pending_approval and no deal_id."""
+    from ad_seller.services import deal_service
+
+    async def held(request):
+        return {
+            "status": "pending_approval",
+            "quote_id": request.quote_id,
+            "approval_id": "appr-1",
+            "message": "This booking requires seller approval.",
+        }
+
+    monkeypatch.setattr(deal_service, "book_deal", held)
+    ctx = BuyerContext(
+        identity=BuyerIdentity(agency_id="ag-001", agency_name="Test Agency"),
+        is_authenticated=True,
+    )
+    result = await TestDealRequestFlowE2E()._run_steps(
+        "create a display deal for 500k impressions", buyer_context=ctx
+    )
+
+    assert result["status"] == "pending_approval"
+    assert result["deal"] is None
+    assert "needs seller approval" in result["response"]
+    assert "appr-1" in result["response"]
 
 
 async def test_deal_type_is_labelled_readably():

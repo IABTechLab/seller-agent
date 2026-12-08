@@ -59,7 +59,12 @@ def _parse_request_text(text: str) -> dict[str, Any]:
 
     if "linear" in lower or "broadcast" in lower:
         parsed["product_type"] = "linear_tv"
-    elif "ctv" in lower or "streaming" in lower or "connected tv" in lower:
+    elif (
+        "ctv" in lower
+        or "streaming" in lower
+        or "connected tv" in lower
+        or re.search(r"\btv\b", lower)
+    ):
         parsed["product_type"] = "ctv"
     elif "video" in lower:
         parsed["product_type"] = "video"
@@ -68,14 +73,22 @@ def _parse_request_text(text: str) -> dict[str, Any]:
     elif "native" in lower:
         parsed["product_type"] = "native"
 
-    if "guaranteed" in lower or re.search(r"\bpg\b", lower):
+    # "non-guaranteed" describes a preferred deal, not PG.
+    guaranteed_text = re.sub(r"\bnon[-\s]?guaranteed\b", "", lower)
+    if "guaranteed" in guaranteed_text or re.search(r"\bpg\b", lower):
         parsed["deal_type"] = "PG"
     elif "private auction" in lower or re.search(r"\bpa\b", lower):
         parsed["deal_type"] = "PA"
 
     volume = re.search(
         _NUMBER + r"\s*(k|thousand|mm|m|million)?\s*(?:impressions|imps|impr)\b", lower
-    ) or re.search(_NUMBER + r"\s*(k|thousand|mm|m|million)\b", lower)
+    ) or re.search(
+        # A bare "2m" is a volume; "$50k" or "50k budget" is money, not impressions.
+        r"(?<![\d.,$])(?<!\$ )"
+        + _NUMBER
+        + r"\s*(k|thousand|mm|m|million)\b(?!\s*(?:usd|dollars?|budget|spend)\b)",
+        lower,
+    )
     if volume:
         value = float(volume.group(1).replace(",", ""))
         parsed["impressions"] = int(value * _MULTIPLIERS.get(volume.group(2) or "", 1))
@@ -328,6 +341,19 @@ class DealRequestFlow(Flow[DealRequestState]):
             _fail(self.state, f"The deal couldn't be created: {_detail_message(exc)}")
             return
 
+        if deal.get("status") == "pending_approval" or "deal_id" not in deal:
+            # The seller's approval gate held the booking: no Deal ID yet.
+            parsed["quote_id"] = quote["quote_id"]
+            parsed["approval_id"] = deal.get("approval_id")
+            self.state.response_text = (
+                f"This deal needs seller approval before a Deal ID is issued. "
+                f"Quote `{quote['quote_id']}` is held"
+                + (f" under approval `{deal['approval_id']}`" if deal.get("approval_id") else "")
+                + ". Ask again once it has been approved."
+            )
+            self.state.status = ExecutionStatus.PENDING_APPROVAL
+            return
+
         identity = self.state.buyer_context.identity
         self.state.deal_output = DealOutput(
             deal_id=deal["deal_id"],
@@ -416,7 +442,7 @@ Ready to create a deal? Just let me know and I'll generate a Deal ID for you.
                 self.state.response_text = "Please specify what inventory you're interested in."
 
         self.state.completed_at = datetime.utcnow()
-        if self.state.status != ExecutionStatus.FAILED:
+        if self.state.status not in (ExecutionStatus.FAILED, ExecutionStatus.PENDING_APPROVAL):
             self.state.status = ExecutionStatus.COMPLETED
 
     def process_request(
