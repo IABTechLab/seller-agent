@@ -160,9 +160,10 @@ async def _deny_unless_operator() -> Optional[str]:
     - HTTP transports (Streamable HTTP at /mcp, legacy SSE): the client
       must send an OPERATOR-role API key via ``Authorization: Bearer``
       or ``X-Api-Key`` (mcp-remote: ``--header "Authorization: Bearer …"``).
-    - stdio transport (``python -m ad_seller.interfaces.mcp_server`` from
-      a local shell): no HTTP request exists; local process access is
-      trusted, same model as the CLI.
+    - In-process / stdio calls (tests, or a host that runs ``mcp`` over
+      stdio): no HTTP request exists; local process access is trusted,
+      same model as the CLI. Note ``python -m
+      ad_seller.interfaces.mcp_server`` serves SSE over HTTP, not stdio.
     """
     try:
         request = mcp.get_context().request_context.request

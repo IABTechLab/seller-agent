@@ -12,92 +12,71 @@ Your developer should have already:
 
 If not, see the [Developer Setup Guide](developer-setup.md) first.
 
-## Step 1: Add the Seller Agent to Claude Desktop
+## Step 1: Connect Claude to the Seller Agent
 
-There are two ways to connect, depending on whether the seller agent is running locally or on a remote server.
+Pick the option that matches where the seller agent runs:
 
-### Option A: Remote Server (Recommended for Production)
+- **Option A — custom connector:** the seller agent is on a public HTTPS URL. Works in Claude Desktop and on claude.ai.
+- **Option B — local bridge:** the seller agent is on `localhost` or a private network. Claude Desktop only.
 
-Works on both **Claude Desktop** and **Claude on the web** (claude.ai):
+Either way you need an **operator API key** (minted with `ad-seller create-operator-key`; see [Developer Setup](developer-setup.md) and [Authentication](../api/authentication.md)). The admin tools reject calls without one.
 
-1. Open Claude Desktop or go to [claude.ai](https://claude.ai)
-2. Go to **Settings > Integrations**
-3. Click **"+ Add Custom Integration"**
-4. Enter your seller agent's MCP URL: `https://your-publisher.example.com/mcp/` (trailing slash required)
-5. If prompted for authentication, enter your operator API key
-6. Click **Save**
+### Option A: Custom Connector (Remote Server)
 
-> Available on Pro, Max, Team, and Enterprise plans. Free users get one custom integration. This is the same setup for both Claude Desktop and Claude web — the integration syncs across both.
+1. In Claude Desktop or on [claude.ai](https://claude.ai), open **Customize > Connectors**.
+2. Click **+ Add**, then **Add custom connector**.
+3. Enter the seller agent's MCP URL, for example `https://your-publisher.example.com/mcp/` (keep the trailing slash).
+4. For sign-in, choose **API key**, paste your operator key, and set **Send as** to **Authorization: Bearer**.
+5. Click **Add**. Then enable the connector in a chat from the **+** menu at the bottom left of the chat box, under **Connectors**.
 
-### Option B: Local Development Server
+On Team and Enterprise plans an owner adds the connector under **Organization settings > Connectors**, and members then click **Connect** under **Customize > Connectors**. Free plans allow one custom connector.
 
-For seller agents running on `localhost`:
+> **The server must be reachable from the internet.** Claude connects to custom connectors from Anthropic's cloud, not from your computer. The URL must be public HTTPS on the standard port (443): `localhost`, a VPN or private network, or a URL with a port such as `:8000` won't connect. For those, use Option B.
 
-1. Open Claude Desktop
-2. Go to **Settings > Developer > Edit Config**
-3. This opens `claude_desktop_config.json`. Add:
+See Anthropic's [custom connector guide](https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp) for the current menus.
 
-```json
-{
-  "mcpServers": {
-    "seller-agent": {
-      "command": "uvicorn",
-      "args": ["ad_seller.interfaces.api.main:app", "--port", "8000"],
-      "env": {
-        "ANTHROPIC_API_KEY": "your-key"
-      }
-    }
-  }
-}
-```
+### Option B: Local Bridge (Claude Desktop Only)
 
-4. Save and restart Claude Desktop
+Claude Desktop's config file starts **local commands** that it talks to over stdio. The seller agent serves MCP over HTTP, so the config runs [`mcp-remote`](https://www.npmjs.com/package/mcp-remote), a small bridge that connects the two and adds your operator key to every request. It needs Node.js.
 
-> **Note**: The JSON config method is for **local stdio servers only**. Remote servers must use the Settings > Integrations UI.
+1. Start the seller agent: `uvicorn ad_seller.interfaces.api.main:app --port 8000`.
+2. In Claude Desktop, open **Settings > Developer > Edit Config**. This opens `claude_desktop_config.json`:
+   - macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
+   - Windows: `%APPDATA%\Claude\claude_desktop_config.json`
+3. Add:
 
-Alternatively, if you are running the seller agent as an HTTP server (`uvicorn ad_seller.interfaces.api.main:app --port 8000`), use `mcp-remote` to bridge it. Pass your operator API key so admin tools work:
-
-**Using npx (Node.js required):**
 ```json
 {
   "mcpServers": {
     "seller-agent": {
       "command": "npx",
       "args": [
+        "-y",
         "mcp-remote",
         "http://localhost:8000/mcp/",
         "--header",
-        "Authorization: Bearer <operator-api-key>"
-      ]
+        "Authorization:${AUTH_HEADER}"
+      ],
+      "env": {
+        "AUTH_HEADER": "Bearer <operator-api-key>"
+      }
     }
   }
 }
 ```
 
-**Using uvx (Python only, no Node.js needed — `uvx` comes with `uv`):**
-```json
-{
-  "mcpServers": {
-    "seller-agent": {
-      "command": "uvx",
-      "args": [
-        "mcp-remote",
-        "http://localhost:8000/mcp/",
-        "--header",
-        "Authorization: Bearer <operator-api-key>"
-      ]
-    }
-  }
-}
-```
+4. Save, then quit and reopen Claude Desktop.
 
-> The trailing slash on `/mcp/` is required. Mint the operator key with
-> `ad-seller create-operator-key` (see [Developer Setup](developer-setup.md)
-> and [Authentication](../api/authentication.md)).
+Notes:
+
+- **Keep the trailing slash** on `/mcp/`. Bare `/mcp` returns a redirect that some clients don't follow.
+- **Why the key is in `env`:** Claude Desktop on Windows doesn't escape spaces inside `args`, so `"Authorization: Bearer <key>"` would be split apart. Writing `Authorization:${AUTH_HEADER}` (no spaces) with the value in `env` works on every platform. To keep the key out of the process list as well, put `Authorization: Bearer <key>` in a file and pass `--header-file /absolute/path/to/headers.txt` instead.
+- **Other hosts:** `mcp-remote` accepts plain `http://` only for `localhost`. For a server elsewhere, use its `https://` URL. Add `--allow-http` only on a trusted private network.
+- **What doesn't work:** a config entry that runs `uvicorn` directly (uvicorn serves HTTP and never answers on stdio), `uvx mcp-remote` (`mcp-remote` is a Node.js package; the PyPI package with that name is an unrelated empty placeholder), or `url`/`headers` keys in `claude_desktop_config.json` (not a documented Claude Desktop format; use Option A or this bridge).
 
 ## Step 2: First-Run Setup Wizard
 
-Type `/setup` to begin the guided configuration wizard.
+Start the guided configuration wizard: in a chat, click **+** at the bottom left of the chat box, open **Connectors**, choose the seller agent, and pick the **setup** prompt.
 
 > **Claude**: "Welcome! Your seller agent is deployed and connected to your ad server. Let's set up the business configuration. I'll walk you through 8 steps — you can skip any step to accept defaults."
 
@@ -149,21 +128,21 @@ Type `/setup` to begin the guided configuration wizard.
 
 > **Claude**: "Here's your complete setup: [summary]. Everything looks good. Your seller agent is live!"
 
-## Available Slash Commands
+## Available Prompts
 
-Once the seller agent is connected, Claude Desktop recognizes the following slash commands:
+The seller agent publishes these as MCP prompts. In Claude, open them from the **+** menu at the bottom left of the chat box: **Connectors**, then the seller agent, then the prompt. You can also just ask in plain language ("show my pending approvals").
 
-| Command | What it does |
+| Prompt | What it does |
 |---------|-------------|
-| `/setup` | Run the guided setup wizard (first-time or reconfigure) |
-| `/status` | Check configuration and system health |
-| `/inventory` | See your products and media kit packages |
-| `/deals` | Full report on all deal activity |
-| `/queue` | Inbound items waiting for your action |
-| `/new-deal` | Create a new deal step by step |
-| `/configure` | Manage event bus flows, approval gates, guard conditions |
-| `/buyers` | See which buyer agents are accessing your inventory |
-| `/help` | List all available capabilities |
+| `setup` | Run the guided setup wizard (first-time or reconfigure) |
+| `status` | Check configuration and system health |
+| `inventory` | See your products and media kit packages |
+| `deals` | Full report on all deal activity |
+| `queue` | Inbound items waiting for your action |
+| `new-deal` | Create a new deal step by step |
+| `configure` | Manage event bus flows, approval gates, guard conditions |
+| `buyers` | See which buyer agents are accessing your inventory |
+| `help` | List all available capabilities |
 
 ---
 

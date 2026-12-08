@@ -13,7 +13,7 @@ MCP is the **primary interface** for the seller agent. Publishers manage their a
 
 ### Setup
 
-**Claude (Desktop & Web):** Settings > Integrations > Add Custom Integration > paste your MCP URL
+**Claude (Desktop & Web):** Customize > Connectors > Add custom connector > paste your MCP URL, and sign in with your operator key as an API key (sent as `Authorization: Bearer`). The URL must be public HTTPS; for a local server use the `mcp-remote` bridge in Claude Desktop (see the [Claude guide](../guides/claude-desktop-setup.md)).
 
 **ChatGPT:** Settings > Apps & Connectors > Developer Mode > Create connector > paste your MCP URL
 

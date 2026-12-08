@@ -112,15 +112,16 @@ choice still works (then run `uvicorn` without the `uv run` prefix) — but
 
 ### For Publishers (Claude Desktop / Web / ChatGPT)
 
-Add the seller agent to Claude (desktop or web) and the setup wizard walks you through everything:
+Add the seller agent to Claude (desktop or web) and the setup wizard walks you through everything. For a server on a public HTTPS URL, add it as a custom connector (**Customize > Connectors > Add custom connector**, signing in with your operator key as an API key). For a local server, Claude Desktop runs the [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) bridge (needs Node.js):
 
 ```json
 // ~/Library/Application Support/Claude/claude_desktop_config.json
 {
   "mcpServers": {
     "seller-agent": {
-      "url": "http://localhost:8000/mcp/",
-      "headers": { "Authorization": "Bearer <your-operator-key>" }
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "http://localhost:8000/mcp/", "--header", "Authorization:${AUTH_HEADER}"],
+      "env": { "AUTH_HEADER": "Bearer <your-operator-key>" }
     }
   }
 }
