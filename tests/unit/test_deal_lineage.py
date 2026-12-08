@@ -25,6 +25,13 @@ def mock_storage():
     storage = AsyncMock()
     storage.get_deal = AsyncMock(side_effect=lambda did: store.get(did))
     storage.set_deal = AsyncMock(side_effect=lambda did, data: store.__setitem__(did, data))
+    storage.get_order = AsyncMock(side_effect=lambda oid: store.get(f"order:{oid}"))
+    storage.set_order = AsyncMock(
+        side_effect=lambda oid, data: store.__setitem__(f"order:{oid}", data)
+    )
+    storage.list_orders = AsyncMock(
+        side_effect=lambda filters=None: [v for k, v in store.items() if k.startswith("order:")]
+    )
     storage._store = store
     return storage
 
@@ -115,7 +122,10 @@ class TestMigrateDeal:
         # No second replacement was created, and the first one is still
         # correctly referenced — not orphaned.
         assert mock_storage._store["DEAL-ORIG"]["replacement_deal_id"] == first_replacement
-        assert len(mock_storage._store) == 2  # original + first replacement only
+        deals = [k for k in mock_storage._store if not k.startswith("order:")]
+        orders = [k for k in mock_storage._store if k.startswith("order:")]
+        assert len(deals) == 2  # original + first replacement only
+        assert len(orders) == 1  # the first replacement's order only
 
     async def test_overrides_take_priority_over_old_deal_values(self, mock_storage, monkeypatch):
         mock_storage._store["DEAL-ORIG"] = _make_deal(impressions=1_000_000)

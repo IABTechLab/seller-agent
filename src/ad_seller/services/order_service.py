@@ -28,6 +28,166 @@ logger = logging.getLogger(__name__)
 # =============================================================================
 
 
+_ORDER_FIELDS = ("deal_id", "quote_id", "created_at", "metadata", "notes")
+
+
+def _new_order_id() -> str:
+    return f"ORD-{uuid.uuid4().hex[:12].upper()}"
+
+
+def _first(*values: Any) -> Any:
+    return next((v for v in values if v is not None), None)
+
+
+def _part(deal: dict[str, Any], key: str) -> dict[str, Any]:
+    value = deal.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def order_terms(deal: Optional[dict[str, Any]], order_id: str) -> Optional[dict[str, Any]]:
+    """The order's commercial terms, read from its deal in whichever shape it's stored.
+
+    One OpenDirect-style line per order: the deal's product at its CPM
+    rate for its impression quantity and flight. ``budget`` and the
+    line's ``cost`` are rate x quantity / 1000, or ``None`` when the deal
+    has no impression goal.
+    """
+    from ..config import get_settings
+
+    if not deal:
+        return None
+    nested_terms = _part(deal, "terms")
+    pricing = _part(deal, "pricing")
+    product = _part(deal, "product")
+
+    rate = _first(
+        deal.get("actual_price_cpm"),
+        pricing.get("final_cpm"),
+        deal.get("total_cpm"),
+        pricing.get("total_cpm"),
+    )
+    quantity = _first(nested_terms.get("impressions"), deal.get("impressions"))
+    start = _first(nested_terms.get("flight_start"), deal.get("flight_start"))
+    end = _first(nested_terms.get("flight_end"), deal.get("flight_end"))
+    currency = (
+        _first(deal.get("currency"), pricing.get("currency"))
+        or getattr(get_settings(), "default_currency", None)
+        or "USD"
+    )
+    cost = round(float(rate) * int(quantity) / 1000, 2) if rate and quantity else None
+
+    return {
+        "deal_status": deal.get("status"),
+        "currency": currency,
+        "budget": cost,
+        "start_date": start,
+        "end_date": end,
+        "lines": [
+            {
+                "line_id": f"{order_id}-L1",
+                "product_id": _first(product.get("product_id"), deal.get("product_id")),
+                "deal_type": deal.get("deal_type"),
+                "pricing_model": "cpm",
+                "rate": rate,
+                "quantity": quantity,
+                "cost": cost,
+                "start_date": start,
+                "end_date": end,
+            }
+        ],
+    }
+
+
+async def _with_terms(storage: Any, order: dict[str, Any]) -> dict[str, Any]:
+    deal_id = order.get("deal_id")
+    deal = await storage.get_deal(deal_id) if deal_id else None
+    return {**order, "terms": order_terms(deal, order.get("order_id", ""))}
+
+
+async def find_order_for_deal(storage: Any, deal_id: str) -> Optional[dict[str, Any]]:
+    """The order a deal is traded under: the one the deal links, else the oldest naming it."""
+    deal = await storage.get_deal(deal_id)
+    linked = deal.get("order_id") if isinstance(deal, dict) else None
+    if linked:
+        order = await storage.get_order(linked)
+        if isinstance(order, dict):
+            return order
+    candidates = [
+        o
+        for o in await storage.list_orders({"deal_id": deal_id})
+        if isinstance(o, dict) and o.get("deal_id") == deal_id
+    ]
+    return min(candidates, key=lambda o: o.get("created_at") or "") if candidates else None
+
+
+async def open_order_for_deal(
+    storage: Any,
+    deal: dict[str, Any],
+    *,
+    actor: str = "system",
+    reason: str = "",
+) -> dict[str, Any]:
+    """Persist the approved order for a deal being booked and link it on ``deal``.
+
+    Booking is the buyer's acceptance and the seller's commitment, so the
+    order is recorded as submitted and approved in one step. It stays
+    ``approved`` until an ad server confirms the booking. The caller
+    stores ``deal`` after this returns, so a failed order write leaves no
+    deal behind.
+    """
+    from ..models.order_state_machine import OrderStateMachine, OrderStatus
+
+    order_id = _new_order_id()
+    machine = OrderStateMachine(order_id=order_id)
+    machine.transition(OrderStatus.SUBMITTED, actor=actor, reason=reason or "Deal booked")
+    machine.transition(OrderStatus.APPROVED, actor=actor, reason="Booked terms accepted")
+
+    order: dict[str, Any] = machine.to_dict()
+    order["deal_id"] = deal["deal_id"]
+    order["quote_id"] = deal.get("quote_id")
+    order["created_at"] = datetime.utcnow().isoformat() + "Z"
+    order["metadata"] = {}
+    await storage.set_order(order_id, order)
+    deal["order_id"] = order_id
+    return order
+
+
+async def close_order_for_deal(
+    storage: Any,
+    deal_id: str,
+    *,
+    reason: str,
+    actor: str = "system",
+) -> Optional[dict[str, Any]]:
+    """Cancel the order of a deal that has stopped trading.
+
+    An already cancelled order is left as it is. One the state machine
+    can't cancel (completed, or confirmed by an ad server) keeps its
+    status and gets a note, so the deal's change is still visible on it.
+    Returns the stored order, or ``None`` when the deal has none.
+    """
+    from ..models.order_state_machine import OrderStateMachine, OrderStatus
+
+    order = await find_order_for_deal(storage, deal_id)
+    if not order:
+        return None
+    machine = OrderStateMachine.from_dict(order)
+    if machine.status == OrderStatus.CANCELLED:
+        return order
+    if machine.can_transition(OrderStatus.CANCELLED):
+        machine.transition(OrderStatus.CANCELLED, actor=actor, reason=reason)
+        updated = {**order, **machine.to_dict()}
+    else:
+        note = {
+            "at": datetime.utcnow().isoformat() + "Z",
+            "actor": actor,
+            "message": f"Deal stopped trading while order was '{machine.status.value}': {reason}",
+        }
+        updated = {**order, "notes": [*(order.get("notes") or []), note]}
+    await storage.set_order(updated["order_id"], updated)
+    return updated
+
+
 async def create_order(
     deal_id: Optional[str] = None,
     quote_id: Optional[str] = None,
@@ -38,13 +198,15 @@ async def create_order(
     ``deal_id`` and ``quote_id`` may be omitted (an order can be drafted
     before commercial terms exist). A provided id must already be in
     storage; unknown ids 404 with the same structured errors as GET deal
-    and GET quote.
+    and GET quote. A deal has one order: when it already has one, that
+    order is returned unchanged.
     """
     from ..models.order_state_machine import OrderStateMachine
     from ..storage.factory import get_storage
 
     storage = await get_storage()
 
+    deal = None
     if deal_id:
         deal = await storage.get_deal(deal_id)
         if not deal:
@@ -60,7 +222,12 @@ async def create_order(
                 detail={"error": "quote_not_found", "message": f"Quote '{quote_id}' not found."},
             )
 
-    order_id = f"ORD-{uuid.uuid4().hex[:12].upper()}"
+    if deal_id:
+        existing = await find_order_for_deal(storage, deal_id)
+        if existing:
+            return await _with_terms(storage, existing)
+
+    order_id = _new_order_id()
     machine = OrderStateMachine(order_id=order_id)
 
     order_data = machine.to_dict()
@@ -70,24 +237,32 @@ async def create_order(
     order_data["metadata"] = metadata or {}
 
     await storage.set_order(order_id, order_data)
+    if deal is not None:
+        deal["order_id"] = order_id
+        await storage.set_deal(deal_id, deal)
 
-    return order_data
+    return {**order_data, "terms": order_terms(deal, order_id)}
 
 
-async def list_orders(status: Optional[str] = None) -> dict[str, Any]:
-    """List orders, optionally filtered by status."""
+async def list_orders(
+    status: Optional[str] = None, deal_id: Optional[str] = None
+) -> dict[str, Any]:
+    """List orders, optionally filtered by status or deal."""
     from ..storage.factory import get_storage
 
     storage = await get_storage()
     filters = {}
     if status:
         filters["status"] = status
+    if deal_id:
+        filters["deal_id"] = deal_id
     orders = await storage.list_orders(filters if filters else None)
+    orders = [await _with_terms(storage, o) for o in orders]
     return {"orders": orders, "count": len(orders)}
 
 
 async def get_order(order_id: str) -> dict[str, Any]:
-    """Get order current status and audit trail."""
+    """Get order current status, audit trail and the terms of its deal."""
     from ..storage.factory import get_storage
 
     storage = await get_storage()
@@ -99,7 +274,42 @@ async def get_order(order_id: str) -> dict[str, Any]:
             detail={"error": "order_not_found", "message": f"Order '{order_id}' not found."},
         )
 
-    return order
+    return await _with_terms(storage, order)
+
+
+async def resolve_change_request_order(order_id: Optional[str], deal_id: Optional[str]) -> str:
+    """The order a change request targets, from its ``order_id``, its ``deal_id``, or both.
+
+    Raises:
+        HTTPException: 404 when the deal has no order, 422 when the
+            order and deal named don't belong together.
+    """
+    from ..storage.factory import get_storage
+
+    if order_id and not deal_id:
+        return order_id
+    storage = await get_storage()
+    if order_id:
+        order = await storage.get_order(order_id)
+        if order and order.get("deal_id") != deal_id:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": "order_deal_mismatch",
+                    "message": f"Order '{order_id}' is not the order of deal '{deal_id}'.",
+                },
+            )
+        return order_id
+    order = await find_order_for_deal(storage, deal_id or "")
+    if not order:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "error": "order_not_found",
+                "message": f"Deal '{deal_id}' has no order.",
+            },
+        )
+    return str(order["order_id"])
 
 
 async def get_order_history(order_id: str) -> dict[str, Any]:
@@ -183,7 +393,7 @@ async def transition_order(
     # Persist updated state
     updated = machine.to_dict()
     # Preserve extra fields not managed by the state machine
-    for key in ("deal_id", "quote_id", "created_at", "metadata"):
+    for key in _ORDER_FIELDS:
         if key in order:
             updated[key] = order[key]
 
@@ -343,14 +553,18 @@ async def create_change_request(request: Any) -> dict[str, Any]:
             },
         )
 
+    order_id = await resolve_change_request_order(
+        request.order_id, getattr(request, "deal_id", None)
+    )
+
     # Verify order exists
-    order = await storage.get_order(request.order_id)
+    order = await storage.get_order(order_id)
     if not order:
         raise HTTPException(
             status_code=404,
             detail={
                 "error": "order_not_found",
-                "message": f"Order '{request.order_id}' not found.",
+                "message": f"Order '{order_id}' not found.",
             },
         )
 
@@ -360,7 +574,7 @@ async def create_change_request(request: Any) -> dict[str, Any]:
             status_code=400,
             detail={
                 "error": "deal_id_required",
-                "message": f"Order '{request.order_id}' has no deal_id and cannot be changed.",
+                "message": f"Order '{order_id}' has no deal_id and cannot be changed.",
             },
         )
 
@@ -386,7 +600,7 @@ async def create_change_request(request: Any) -> dict[str, Any]:
 
     # Create the change request
     cr = ChangeRequest(
-        order_id=request.order_id,
+        order_id=order_id,
         deal_id=deal_id,
         change_type=change_type,
         severity=severity,

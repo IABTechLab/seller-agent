@@ -249,7 +249,7 @@ class StorageBackend(ABC):
         return await self.delete(f"order:{order_id}")
 
     async def list_orders(self, filters: Optional[dict] = None) -> list[dict]:
-        """List orders, optionally filtered by status."""
+        """List orders, optionally filtered by status or deal_id."""
         keys = await self.keys("order:*")
         orders = []
         for key in keys:
@@ -258,6 +258,8 @@ class StorageBackend(ABC):
                 continue
             if filters:
                 if "status" in filters and order.get("status") != filters["status"]:
+                    continue
+                if "deal_id" in filters and order.get("deal_id") != filters["deal_id"]:
                     continue
             orders.append(order)
         return orders

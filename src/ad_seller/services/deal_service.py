@@ -20,6 +20,8 @@ from typing import Any, Optional
 
 from fastapi import HTTPException
 
+from . import order_service
+
 logger = logging.getLogger(__name__)
 
 # Dedicated logger for booking-time forensic events. Per proposal §5.1 Step 2
@@ -415,6 +417,10 @@ async def book_deal(request: Any) -> dict[str, Any]:
             request.quote_id,
         )
 
+    await order_service.open_order_for_deal(
+        storage, deal_data, reason=f"Booked from quote {request.quote_id}"
+    )
+
     # Update quote status to "booked" and link deal_id
     quote["status"] = QuoteStatus.BOOKED.value
     quote["deal_id"] = deal_id
@@ -698,6 +704,7 @@ async def create_deal_from_template(
     deal_data["schain"] = _build_seller_schain()
 
     storage = await get_storage()
+    await order_service.open_order_for_deal(storage, deal_data, reason="Booked from template")
     await storage.set_deal(deal_id, deal_data)
     await _emit_deal_created(deal_data, source="template")
 
@@ -837,6 +844,9 @@ async def bulk_deal_operations(operations: list[Any]) -> list[dict[str, Any]]:
                     "created_at": now.isoformat() + "Z",
                     "notes": op.notes,
                 }
+                await order_service.open_order_for_deal(
+                    storage, deal_data, reason=f"Bulk booking from quote {op.quote_id}"
+                )
                 await storage.set_deal(deal_id, deal_data)
 
                 # Mark quote as booked
@@ -864,6 +874,9 @@ async def bulk_deal_operations(operations: list[Any]) -> list[dict[str, Any]]:
                 deal["cancelled_at"] = datetime.utcnow().isoformat() + "Z"
                 deal["cancel_reason"] = op.notes or "Cancelled via bulk operation"
                 await storage.set_deal(op.deal_id, deal)
+                await order_service.close_order_for_deal(
+                    storage, op.deal_id, reason=f"Deal cancelled: {deal['cancel_reason']}"
+                )
 
                 results.append(_result(i, "cancel", True, deal_id=op.deal_id))
 
@@ -1571,11 +1584,15 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
     }
 
     storage = await get_storage()
+    await order_service.open_order_for_deal(
+        storage, deal_data, reason=f"Curated deal by {curator.curator_id}"
+    )
     await storage.set_deal(deal_id, deal_data)
     await _emit_deal_created(deal_data, source="curated")
 
     return {
         "deal_id": deal_id,
+        "order_id": deal_data["order_id"],
         "status": "confirmed",
         "deal_type": request.deal_type,
         "pricing": {
@@ -1662,6 +1679,9 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         "created_at": now.isoformat() + "Z",
     }
 
+    await order_service.open_order_for_deal(
+        storage, new_deal, reason=f"Replacement for deal {deal_id}"
+    )
     await storage.set_deal(new_deal_id, new_deal)
 
     # Deprecate old deal
@@ -1670,6 +1690,9 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
     old_deal["deprecated_reason"] = request.reason or "Replaced by migration"
     old_deal["replacement_deal_id"] = new_deal_id
     await storage.set_deal(deal_id, old_deal)
+    await order_service.close_order_for_deal(
+        storage, deal_id, reason=f"Deal replaced by {new_deal_id}"
+    )
     await _emit_deal_created(new_deal, source="migration")
 
     return {
@@ -1718,6 +1741,9 @@ async def deprecate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         deal["replacement_deal_id"] = request.replacement_deal_id
 
     await storage.set_deal(deal_id, deal)
+    await order_service.close_order_for_deal(
+        storage, deal_id, reason=f"Deal deprecated: {request.reason}"
+    )
 
     return {
         "deal_id": deal_id,

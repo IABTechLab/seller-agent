@@ -35,10 +35,11 @@ async def create_order(
 @router.get("/api/v1/orders", tags=["Orders"])
 async def list_orders(
     status: Optional[str] = None,
+    deal_id: Optional[str] = None,
     _auth: None = Depends(deps._get_optional_api_key_record),
 ):
-    """List orders, optionally filtered by status."""
-    return await order_service.list_orders(status=status)
+    """List orders, optionally filtered by status or by the deal they trade."""
+    return await order_service.list_orders(status=status, deal_id=deal_id)
 
 
 @router.get("/api/v1/orders/report", tags=["Orders", "Audit"])

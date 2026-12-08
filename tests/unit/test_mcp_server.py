@@ -704,6 +704,8 @@ class TestCreateOrder:
         from ad_seller.interfaces.mcp_server import create_order
 
         storage = AsyncMock()
+        storage.get_deal.return_value = {"deal_id": "DEMO-ABC123"}
+        storage.list_orders.return_value = []
 
         with patch("ad_seller.storage.factory.get_storage", return_value=storage):
             result = json.loads(await create_order(deal_id="DEMO-ABC123", quote_id="qt-xyz789"))

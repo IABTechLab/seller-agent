@@ -936,8 +936,8 @@ async def bulk_deal_operations(operations: str) -> str:
 async def create_order(deal_id: str = "", quote_id: str = "", metadata: str = "") -> str:
     """Create a new order and persist its state machine.
 
-    Mirrors ``POST /api/v1/orders`` — an MCP-only flow previously had no
-    way to turn a booked deal into an order, dead-ending at "distributed".
+    Mirrors ``POST /api/v1/orders``. A booked deal already has its order,
+    which is returned instead of a second one.
     ``metadata`` is optional, passed as a JSON object string
     (e.g. '{"campaign": "spring-2026"}').
     """
@@ -975,14 +975,14 @@ async def create_order(deal_id: str = "", quote_id: str = "", metadata: str = ""
 
 
 @mcp.tool()
-async def list_orders(limit: int | None = 50) -> str:
-    """List orders and their current states."""
+async def list_orders(limit: int | None = 50, deal_id: str = "") -> str:
+    """List orders and their current states, optionally only the order of one deal."""
     limit = limit or 50
     from ..services import order_service
 
-    # The REST GET /api/v1/orders endpoint filters only by status; the historic
-    # ``limit`` query param was ignored server-side, so it is a no-op here too.
-    return await _service_json(order_service.list_orders(status=None))
+    # The REST GET /api/v1/orders endpoint filters only by status and deal; the
+    # historic ``limit`` query param was ignored server-side, so it is a no-op here too.
+    return await _service_json(order_service.list_orders(status=None, deal_id=deal_id or None))
 
 
 @mcp.tool()

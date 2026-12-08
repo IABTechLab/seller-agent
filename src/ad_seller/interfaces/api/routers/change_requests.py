@@ -22,6 +22,9 @@ async def create_change_request(
 ):
     """Submit a change request for an existing order.
 
+    The order is named by ``order_id``, or by ``deal_id`` alone, since
+    every booked deal has one.
+
     Validates the change against the current order state, classifies
     severity, and routes to approval if needed.
 
@@ -33,10 +36,12 @@ async def create_change_request(
     """
     from ....storage.factory import get_storage
 
-    storage_key = f"idempotency:change-request:{request.order_id}:{request.idempotency_key}"
     payload_hash = cm.request_payload_hash(
         request.model_dump(mode="json", exclude={"idempotency_key"})
     )
+    order_id = await order_service.resolve_change_request_order(request.order_id, request.deal_id)
+    request = request.model_copy(update={"order_id": order_id})
+    storage_key = f"idempotency:change-request:{order_id}:{request.idempotency_key}"
     storage = await get_storage()
     try:
         prior = await storage.get(storage_key)
