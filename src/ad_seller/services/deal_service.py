@@ -433,8 +433,10 @@ async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, A
 
 def _owner_of(buyer_context: Any) -> Optional[str]:
     """The buyer that owns a deal booked under ``buyer_context``, if it has an identity."""
-    key = buyer_context.get_pricing_key()
-    return None if key == "public" else key
+    from .deal_lifecycle_service import owner_identity
+
+    owner: Optional[str] = owner_identity(buyer_context.identity)
+    return owner
 
 
 async def get_deal(deal_id: str) -> dict[str, Any]:

@@ -221,10 +221,12 @@ class TestCancel:
         assert conflict.status_code == 409
         assert conflict.json()["detail"]["error"] == "idempotency_conflict"
 
-    async def test_owner_proven_through_quote_history(self, client, mock_storage):
+    async def test_quote_history_does_not_prove_ownership(self, client, mock_storage):
         _seed(mock_storage, _quote_deal())
         mock_storage._store["quote_history:qt-1"] = {"buyer_id": "agency:agency-1"}
         _as(OWNER)
+        assert (await _cancel(client, "DEMO-QTE0001", cancel_pct=1.0)).status_code == 403
+        _as(OPERATOR)
         assert (await _cancel(client, "DEMO-QTE0001", cancel_pct=1.0)).status_code == 200
 
     @pytest.mark.parametrize(
@@ -458,7 +460,10 @@ class TestBookingRecordsOwner:
         )
         assert resp.status_code == 200, resp.text
         deal_id = resp.json()["deal"]["deal_id"]
-        assert mock_storage._store[f"deal:{deal_id}"]["buyer_id"] == "advertiser:adv-test-1"
+        assert (
+            mock_storage._store[f"deal:{deal_id}"]["buyer_id"]
+            == "agency:agency-test-1|advertiser:adv-test-1|seat:seat-test-1"
+        )
 
     async def test_owner_who_booked_can_cancel_end_to_end(self, client, mock_storage):
         _as(OWNER)
@@ -476,3 +481,150 @@ class TestBookingRecordsOwner:
         assert (await _cancel(client, deal_id, cancel_pct=1.0)).status_code == 403
         _as(OWNER)
         assert (await _cancel(client, deal_id, cancel_pct=1.0)).status_code == 200
+
+
+# =============================================================================
+# Review follow-ups: owner identity, cancelled volume, auth before lookup
+# =============================================================================
+
+AGENCY_X = _key(agency_id="ag-2", advertiser_id="adv-shared")
+AGENCY_Y = _key(agency_id="ag-3", advertiser_id="adv-shared")
+AGENCY_X_ROTATED = _key(agency_id="ag-2", advertiser_id="adv-shared")
+
+
+class TestOwnerIdentity:
+    @pytest.mark.parametrize(
+        ("identity", "owner"),
+        [
+            ({"agency_id": "ag-2", "advertiser_id": "adv-1"}, "agency:ag-2|advertiser:adv-1"),
+            (
+                {"seat_id": "s-1", "advertiser_id": "adv-1", "agency_id": "ag-2"},
+                "agency:ag-2|advertiser:adv-1|seat:s-1",
+            ),
+            ({"advertiser_id": "adv-1"}, "advertiser:adv-1"),
+            ({"seat_id": "s-1"}, "seat:s-1"),
+            ({"agency_id": "ag-2", "agency_name": "Agency Two"}, "agency:ag-2"),
+            ({}, None),
+        ],
+    )
+    def test_owner_is_every_identity_field_in_a_fixed_order(self, identity, owner):
+        from ad_seller.services.deal_lifecycle_service import owner_identity
+
+        assert owner_identity(BuyerIdentity(**identity)) == owner
+
+    def test_agencies_sharing_an_advertiser_are_different_owners(self):
+        from ad_seller.services.deal_lifecycle_service import owner_key
+
+        assert owner_key(AGENCY_X) != owner_key(AGENCY_Y)
+        assert owner_key(AGENCY_X) == owner_key(AGENCY_X_ROTATED)
+
+
+class TestSharedAdvertiser:
+    async def _book_template(self, client, record):
+        _as(record)
+        with patch.object(api_deps, "get_product_catalog", AsyncMock(return_value=_mock_catalog())):
+            booked = await client.post(
+                "/api/v1/deals/from-template",
+                json={
+                    "deal_type": "PD",
+                    "product_id": "ctv-premium-sports",
+                    "impressions": 100_000,
+                },
+            )
+        assert booked.status_code == 201, booked.text
+        return booked.json()["deal_id"]
+
+    async def test_other_agency_cannot_cancel_makegood_or_list(self, client, mock_storage):
+        deal_id = await self._book_template(client, AGENCY_X)
+        _as(AGENCY_Y)
+
+        cancel = await _cancel(client, deal_id, cancel_pct=0.3)
+        makegood = await _makegood(client, deal_id)
+        listed = await client.get(f"/api/v1/deals/{deal_id}/makegoods")
+
+        assert [cancel.status_code, makegood.status_code, listed.status_code] == [403, 403, 403]
+        assert {r.json()["detail"]["error"] for r in (cancel, makegood, listed)} == {
+            "buyer_mismatch"
+        }
+        stored = mock_storage._store[f"deal:{deal_id}"]
+        assert stored["impressions"] == 100_000
+        assert not stored.get("makegood_requests")
+
+    async def test_other_agency_cannot_cancel_a_quote_booked_deal(self, client, mock_storage):
+        from tests.unit.test_deal_booking_endpoints import _make_available_quote
+
+        quote = _make_available_quote(buyer_tier="agency")
+        quote["terms"].update(flight_start=_day(5), flight_end=_day(35))
+        mock_storage._store[f"quote:{quote['quote_id']}"] = quote
+        _as(AGENCY_X)
+        resp = await client.post(
+            "/api/v1/deals", json={"idempotency_key": "idem-shared", "quote_id": quote["quote_id"]}
+        )
+        assert resp.status_code == 200, resp.text
+        deal_id = resp.json()["deal"]["deal_id"]
+
+        _as(AGENCY_Y)
+        assert (await _cancel(client, deal_id, cancel_pct=1.0)).status_code == 403
+        _as(AGENCY_X_ROTATED)
+        assert (await _cancel(client, deal_id, cancel_pct=1.0)).status_code == 200
+
+    async def test_same_identity_on_a_new_key_is_the_owner(self, client, mock_storage):
+        deal_id = await self._book_template(client, AGENCY_X)
+        _as(AGENCY_X_ROTATED)
+
+        assert (await _cancel(client, deal_id, cancel_pct=0.5)).status_code == 200
+
+
+class TestCancelledVolume:
+    async def test_full_cancel_today_reports_nothing_remaining(self, client, mock_storage):
+        _seed(mock_storage, _template_deal())
+        _as(OWNER)
+
+        resp = await _cancel(client, "DEMO-TPL0001", cancel_pct=1.0, idempotency_key="full-1")
+        replay = await _cancel(client, "DEMO-TPL0001", cancel_pct=1.0, idempotency_key="full-1")
+        repeat = await _cancel(client, "DEMO-TPL0001", cancel_pct=1.0)
+
+        assert resp.json()["status"] == "cancelled"
+        assert [r.json()["remaining_impressions"] for r in (resp, replay, repeat)] == [0, 0, 0]
+        stored = mock_storage._store["deal:DEMO-TPL0001"]
+        booked = _template_deal()["impressions"]
+        assert stored["impressions"] == booked
+        assert stored["cancellations"][-1]["impressions_after"] == 0
+        assert stored["cancellations"][-1]["impressions_before"] == booked
+
+    async def test_future_full_cancel_keeps_the_volume(self, client, mock_storage):
+        _seed(mock_storage, _template_deal())
+        _as(OWNER)
+
+        resp = await _cancel(client, "DEMO-TPL0001", cancel_pct=1.0, effective_date=_day(5))
+
+        assert resp.json()["status"] != "cancelled"
+        assert resp.json()["remaining_impressions"] == _template_deal()["impressions"]
+
+
+class TestAuthBeforeLookup:
+    @pytest.mark.parametrize("deal_id", ["DEMO-NOPE", "DEMO-TPL0001"])
+    async def test_no_key_is_401_whether_or_not_the_deal_exists(
+        self, client, mock_storage, deal_id
+    ):
+        _seed(mock_storage, _template_deal())
+        _as(None)
+
+        statuses = [
+            (await _cancel(client, deal_id, cancel_pct=1.0)).status_code,
+            (await _makegood(client, deal_id)).status_code,
+            (await client.get(f"/api/v1/deals/{deal_id}/makegoods")).status_code,
+        ]
+
+        assert statuses == [401, 401, 401]
+
+    async def test_with_a_key_unknown_deal_is_404(self, client, mock_storage):
+        _as(OWNER)
+
+        statuses = [
+            (await _cancel(client, "DEMO-NOPE", cancel_pct=1.0)).status_code,
+            (await _makegood(client, "DEMO-NOPE")).status_code,
+            (await client.get("/api/v1/deals/DEMO-NOPE/makegoods")).status_code,
+        ]
+
+        assert statuses == [404, 404, 404]

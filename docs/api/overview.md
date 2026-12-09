@@ -152,11 +152,11 @@ Registry reads are public; mutations require an operator credential.
 
 ### Cancellation and makegoods
 
-Only the buyer that booked a deal, or the seller's operator, can cancel it or request makegoods. The booking buyer is recorded on the deal when it is booked from a quote or a template; for deals booked before that, it is the buyer the deal's quote was issued to. A deal with no recorded buyer (curated deals, older template deals) can only be changed by the operator. Anyone else gets 403 `buyer_mismatch`; no key gets 401.
+Only the buyer that booked a deal, or the seller's operator, can cancel it or request makegoods. The booking buyer is recorded on the deal, as the full identity of the API key it booked with (agency, advertiser and seat), when the deal is booked from a quote or a template. Two agencies buying for the same advertiser are therefore different buyers, while another key with the same identity is the same buyer. A deal with no recorded buyer (curated deals, and deals booked before the buyer was recorded) can only be changed by the operator. Anyone else gets 403 `buyer_mismatch`; no key gets 401, checked before the deal is looked up.
 
 `POST /api/v1/deals/{deal_id}/cancel` takes `{"cancel_pct": 0-1, "reason": "...", "effective_date": "YYYY-MM-DD", "idempotency_key": "..."}` (the last two optional; `effective_date` defaults to today, UTC):
 
-- `cancel_pct: 1.0` effective today sets the deal to `cancelled`. With a later `effective_date` the deal stays live and its flight ends the day before.
+- `cancel_pct: 1.0` effective today sets the deal to `cancelled`, and the response reports `remaining_impressions: 0`. The deal's `terms.impressions` keeps the booked volume as the contract record; the cancellation record carries `impressions_before` and `impressions_after: 0`. With a later `effective_date` the deal stays live and its flight ends the day before.
 - A smaller `cancel_pct` reduces the deal's remaining impressions by that share.
 - A deal's `cancellation_window_days` notice period is enforced: an earlier `effective_date` gets 422 `cancellation_window`.
 - A deal already closed (`deprecated`, `expired`, `completed`, `failed`) or whose flight has ended gets 409. Repeating a full cancellation returns the existing one; an `idempotency_key` makes any retry return the original result.

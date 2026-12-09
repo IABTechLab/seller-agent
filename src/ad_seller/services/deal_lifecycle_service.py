@@ -1,10 +1,11 @@
 """Cancellation and makegood requests on a booked deal.
 
 A deal can be changed by the seller's operator, or by the buyer that booked
-it. Ownership is the booking buyer's pricing key (``buyer_id`` on the deal),
-falling back to the buyer the deal's quote was issued to for deals booked
-before ``buyer_id`` was recorded. A deal with no provable owner can only be
-changed by the operator.
+it. Ownership is the booking buyer's full identity (``buyer_id`` on the
+deal): its agency, advertiser and seat together, so two agencies buying for
+the same advertiser are different owners, while a new key carrying the same
+identity is the same one. A deal with no recorded owner can only be changed
+by the operator.
 """
 
 import uuid
@@ -14,7 +15,6 @@ from typing import Any, Optional
 from fastapi import HTTPException
 
 from ..models.api_key import ApiKeyRole
-from ..models.buyer_identity import BuyerContext
 
 GRACE_DAYS = 1
 CLOSED_STATUSES = frozenset({"cancelled", "deprecated", "expired", "completed", "failed"})
@@ -22,39 +22,51 @@ MAKEGOOD_INELIGIBLE_STATUSES = frozenset({"cancelled", "deprecated", "expired", 
 IDEMPOTENCY_TTL_SECONDS = 86400
 
 
+_OWNER_FIELDS = ("agency_id", "advertiser_id", "seat_id")
+
+
+def owner_identity(identity: Any) -> Optional[str]:
+    """The owner a buyer identity books under; ``None`` for an identity with no fields.
+
+    Every identity field the buyer has, in a fixed order (for example
+    ``agency:ag-2|advertiser:adv-1``), so buyers that share an advertiser
+    but not an agency or seat are different owners.
+    """
+    parts = [
+        f"{field.removesuffix('_id')}:{value}"
+        for field in _OWNER_FIELDS
+        if (value := getattr(identity, field, None))
+    ]
+    return "|".join(parts) or None
+
+
 def owner_key(api_key_record: Any) -> Optional[str]:
-    """The owner key a buyer API key books under; ``None`` for keys with no identity."""
-    key: str = BuyerContext(
-        identity=api_key_record.identity, is_authenticated=True
-    ).get_pricing_key()
-    return None if key == "public" else key
+    """The owner a buyer API key books under; ``None`` for keys with no identity."""
+    return owner_identity(api_key_record.identity)
 
 
-async def deal_owner(storage: Any, deal: dict[str, Any]) -> Optional[str]:
-    """The buyer that owns ``deal``, or ``None`` when no owner can be proven."""
-    if deal.get("buyer_id"):
-        return str(deal["buyer_id"])
-    quote_id = deal.get("quote_id")
-    if not quote_id:
-        return None
-    from ..storage.quote_history import QuoteHistoryStore
-
-    record = await QuoteHistoryStore(storage).get_quote(quote_id)
-    owner = record.get("buyer_id") if record else None
-    return None if owner in (None, "public") else owner
+def deal_owner(deal: dict[str, Any]) -> Optional[str]:
+    """The buyer that owns ``deal``, or ``None`` when no owner was recorded."""
+    owner = deal.get("buyer_id")
+    return str(owner) if owner else None
 
 
-async def _authorize(storage: Any, deal: dict[str, Any], api_key_record: Any) -> str:
-    """The acting party (``operator`` or the owner key), or raise 401/403."""
+def _require_key(api_key_record: Any) -> None:
+    """Raise 401 for a caller with no API key, before anything about the deal is read."""
     if api_key_record is None:
         raise HTTPException(
             status_code=401,
             detail={"error": "authentication_required", "message": "API key required."},
         )
+
+
+def _authorize(deal: dict[str, Any], api_key_record: Any) -> str:
+    """The acting party (``operator`` or the owner), or raise 401/403."""
+    _require_key(api_key_record)
     if api_key_record.role == ApiKeyRole.OPERATOR:
         return "operator"
     caller = owner_key(api_key_record)
-    owner = await deal_owner(storage, deal)
+    owner = deal_owner(deal)
     if owner is None:
         raise HTTPException(
             status_code=403,
@@ -163,7 +175,7 @@ def _cancellation_result(deal: dict[str, Any], record: dict[str, Any]) -> dict[s
     return {
         "deal_id": deal["deal_id"],
         "status": deal.get("status"),
-        "remaining_impressions": _impressions(deal),
+        "remaining_impressions": 0 if deal.get("status") == "cancelled" else _impressions(deal),
         "flight_end": flight_end.isoformat() if flight_end else None,
         "cancellation": record,
     }
@@ -183,8 +195,9 @@ async def cancel_deal(deal_id: str, request: Any, api_key_record: Any) -> dict[s
     from . import deal_service
 
     storage = await get_storage()
+    _require_key(api_key_record)
     deal = await deal_service.get_deal(deal_id)
-    actor = await _authorize(storage, deal, api_key_record)
+    actor = _authorize(deal, api_key_record)
 
     payload = {"deal_id": deal_id, **request.model_dump(exclude={"idempotency_key"})}
     idem_key = (
@@ -298,8 +311,9 @@ async def request_makegood(deal_id: str, request: Any, api_key_record: Any) -> d
     from . import deal_service
 
     storage = await get_storage()
+    _require_key(api_key_record)
     deal = await deal_service.get_deal(deal_id)
-    actor = await _authorize(storage, deal, api_key_record)
+    actor = _authorize(deal, api_key_record)
 
     payload = {"deal_id": deal_id, **request.model_dump(exclude={"idempotency_key"})}
     idem_key = (
@@ -344,11 +358,10 @@ async def request_makegood(deal_id: str, request: Any, api_key_record: Any) -> d
 
 async def list_makegoods(deal_id: str, api_key_record: Any) -> dict[str, Any]:
     """Makegood requests recorded against a deal (owner or operator only)."""
-    from ..storage.factory import get_storage
     from . import deal_service
 
-    storage = await get_storage()
+    _require_key(api_key_record)
     deal = await deal_service.get_deal(deal_id)
-    await _authorize(storage, deal, api_key_record)
+    _authorize(deal, api_key_record)
     requests = deal.get("makegood_requests") or []
     return {"deal_id": deal_id, "makegood_requests": requests, "count": len(requests)}
