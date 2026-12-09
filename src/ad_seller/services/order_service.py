@@ -98,7 +98,10 @@ def order_terms(deal: Optional[dict[str, Any]], order_id: str) -> Optional[dict[
     }
 
 
-async def _with_terms(storage: Any, order: dict[str, Any]) -> dict[str, Any]:
+async def _with_terms(storage: Any, order: dict[str, Any], include: bool) -> dict[str, Any]:
+    """``order`` plus its deal's ``terms``, only when the caller may see them."""
+    if not include:
+        return order
     deal_id = order.get("deal_id")
     deal = await storage.get_deal(deal_id) if deal_id else None
     return {**order, "terms": order_terms(deal, order.get("order_id", ""))}
@@ -192,6 +195,7 @@ async def create_order(
     deal_id: Optional[str] = None,
     quote_id: Optional[str] = None,
     metadata: Optional[dict] = None,
+    include_terms: bool = False,
 ) -> dict[str, Any]:
     """Create a new order and persist its state machine.
 
@@ -199,7 +203,8 @@ async def create_order(
     before commercial terms exist). A provided id must already be in
     storage; unknown ids 404 with the same structured errors as GET deal
     and GET quote. A deal has one order: when it already has one, that
-    order is returned unchanged.
+    order is returned unchanged. The deal's ``terms`` are added only when
+    ``include_terms`` is set (the caller may see the deal's prices).
     """
     from ..models.order_state_machine import OrderStateMachine
     from ..storage.factory import get_storage
@@ -225,12 +230,12 @@ async def create_order(
     if deal_id:
         existing = await find_order_for_deal(storage, deal_id)
         if existing:
-            return await _with_terms(storage, existing)
+            return await _with_terms(storage, existing, include_terms)
 
     order_id = _new_order_id()
     machine = OrderStateMachine(order_id=order_id)
 
-    order_data = machine.to_dict()
+    order_data: dict[str, Any] = machine.to_dict()
     order_data["deal_id"] = deal_id or ""
     order_data["quote_id"] = quote_id
     order_data["created_at"] = datetime.utcnow().isoformat() + "Z"
@@ -241,13 +246,17 @@ async def create_order(
         deal["order_id"] = order_id
         await storage.set_deal(deal_id, deal)
 
+    if not include_terms:
+        return order_data
     return {**order_data, "terms": order_terms(deal, order_id)}
 
 
 async def list_orders(
-    status: Optional[str] = None, deal_id: Optional[str] = None
+    status: Optional[str] = None,
+    deal_id: Optional[str] = None,
+    include_terms: bool = False,
 ) -> dict[str, Any]:
-    """List orders, optionally filtered by status or deal."""
+    """List orders, optionally filtered by status or deal, with terms when ``include_terms``."""
     from ..storage.factory import get_storage
 
     storage = await get_storage()
@@ -257,12 +266,12 @@ async def list_orders(
     if deal_id:
         filters["deal_id"] = deal_id
     orders = await storage.list_orders(filters if filters else None)
-    orders = [await _with_terms(storage, o) for o in orders]
+    orders = [await _with_terms(storage, o, include_terms) for o in orders]
     return {"orders": orders, "count": len(orders)}
 
 
-async def get_order(order_id: str) -> dict[str, Any]:
-    """Get order current status, audit trail and the terms of its deal."""
+async def get_order(order_id: str, include_terms: bool = False) -> dict[str, Any]:
+    """Get order current status and audit trail, and its deal's terms when ``include_terms``."""
     from ..storage.factory import get_storage
 
     storage = await get_storage()
@@ -274,7 +283,7 @@ async def get_order(order_id: str) -> dict[str, Any]:
             detail={"error": "order_not_found", "message": f"Order '{order_id}' not found."},
         )
 
-    return await _with_terms(storage, order)
+    return await _with_terms(storage, order, include_terms)
 
 
 async def resolve_change_request_order(order_id: Optional[str], deal_id: Optional[str]) -> str:

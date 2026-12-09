@@ -28,6 +28,7 @@ from httpx import ASGITransport  # noqa: E402
 from ad_seller.events.bus import InMemoryEventBus  # noqa: E402
 from ad_seller.interfaces.api import deps  # noqa: E402
 from ad_seller.interfaces.api.main import _get_optional_api_key_record, app  # noqa: E402
+from ad_seller.models.api_key import ApiKeyRole  # noqa: E402
 from ad_seller.services import order_service  # noqa: E402
 from ad_seller.services.order_service import order_terms  # noqa: E402
 from ad_seller.storage.sqlite_backend import SQLiteBackend  # noqa: E402
@@ -59,6 +60,16 @@ def client(storage):
     ):
         yield httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
     app.dependency_overrides.clear()
+
+
+def _as_operator():
+    app.dependency_overrides[_get_optional_api_key_record] = lambda: MagicMock(
+        role=ApiKeyRole.OPERATOR
+    )
+
+
+def _as_buyer():
+    _authenticate()
 
 
 async def _book_quote(client, storage, quote_id="qt-order-1", key="idem-1", **overrides):
@@ -172,6 +183,7 @@ class TestBookingOpensOrder:
     async def test_buyer_finds_order_by_deal_with_terms(self, client, storage):
         deal_id = await _book_quote(client, storage)
 
+        _as_operator()
         resp = await client.get("/api/v1/orders", params={"deal_id": deal_id})
 
         assert resp.status_code == 200
@@ -187,6 +199,7 @@ class TestBookingOpensOrder:
         deal_id = await _book_quote(client, storage)
         order_id = (await storage.get_deal(deal_id))["order_id"]
 
+        _as_operator()
         resp = await client.get(f"/api/v1/orders/{order_id}")
 
         assert resp.status_code == 200
@@ -204,7 +217,7 @@ class TestBookingOpensOrder:
         deal["terms"]["flight_end"] = "2026-05-15"
         await storage.set_deal(deal_id, deal)
 
-        terms = (await order_service.get_order(deal["order_id"]))["terms"]
+        terms = (await order_service.get_order(deal["order_id"], include_terms=True))["terms"]
 
         assert terms["lines"][0]["quantity"] == 2_000_000
         assert terms["end_date"] == "2026-05-15"
@@ -268,7 +281,7 @@ class TestBookingOpensOrder:
         body = resp.json()
         deal = await storage.get_deal(body["deal_id"])
         assert body["order_id"] == deal["order_id"]
-        order = await order_service.get_order(body["order_id"])
+        order = await order_service.get_order(body["order_id"], include_terms=True)
         assert order["status"] == "approved"
         assert order["terms"]["lines"][0]["rate"] == body["actual_price_cpm"]
         assert order["terms"]["lines"][0]["quantity"] == 1_000_000
@@ -285,7 +298,7 @@ class TestBookingOpensOrder:
 
         assert resp.status_code == 201, resp.text
         body = resp.json()
-        order = await order_service.get_order(body["order_id"])
+        order = await order_service.get_order(body["order_id"], include_terms=True)
         assert order["deal_id"] == body["deal_id"]
         assert order["status"] == "approved"
         assert order["terms"]["lines"][0]["rate"] == body["pricing"]["total_cpm"]
@@ -321,7 +334,7 @@ class TestDealStopsTrading:
             },
         )
 
-        order = (await order_service.list_orders(deal_id=deal_id))["orders"][0]
+        order = (await order_service.list_orders(deal_id=deal_id, include_terms=True))["orders"][0]
         assert order["status"] == "cancelled"
         last = order["audit_log"]["transitions"][-1]
         assert (last["from_status"], last["to_status"]) == ("approved", "cancelled")
@@ -341,7 +354,7 @@ class TestDealStopsTrading:
         new_id = resp.json()["new_deal_id"]
         new_order_id = resp.json()["new_deal"]["order_id"]
         assert new_order_id != old_order_id
-        new_order = await order_service.get_order(new_order_id)
+        new_order = await order_service.get_order(new_order_id, include_terms=True)
         assert new_order["status"] == "approved"
         assert new_order["deal_id"] == new_id
         assert new_order["terms"]["lines"][0]["rate"] == 31.0
@@ -355,7 +368,7 @@ class TestDealStopsTrading:
         resp = await client.post(f"/api/v1/deals/{deal_id}/deprecate", json={"reason": "sunset"})
 
         assert resp.status_code == 200, resp.text
-        order = (await order_service.list_orders(deal_id=deal_id))["orders"][0]
+        order = (await order_service.list_orders(deal_id=deal_id, include_terms=True))["orders"][0]
         assert order["status"] == "cancelled"
         assert "sunset" in order["audit_log"]["transitions"][-1]["reason"]
 
@@ -415,6 +428,7 @@ class TestCreateOrderForDeal:
         deal_id = await _book_quote(client, storage)
         order_id = (await storage.get_deal(deal_id))["order_id"]
 
+        _as_operator()
         resp = await client.post("/api/v1/orders", json={"deal_id": deal_id})
 
         assert resp.status_code == 200
@@ -434,6 +448,7 @@ class TestCreateOrderForDeal:
             },
         )
 
+        _as_operator()
         first = await client.post("/api/v1/orders", json={"deal_id": "DEMO-OLD"})
         second = await client.post("/api/v1/orders", json={"deal_id": "DEMO-OLD"})
 
@@ -460,6 +475,7 @@ class TestCreateOrderForDeal:
         assert resp.json()["order_id"] == "ORD-PRE"
 
     async def test_order_without_deal_is_still_a_draft(self, client, storage):
+        _as_operator()
         resp = await client.post("/api/v1/orders", json={})
         assert resp.json()["status"] == "draft"
         assert resp.json()["terms"] is None
@@ -557,3 +573,82 @@ class TestFindOrderForDeal:
         found = await order_service.find_order_for_deal(unfiltered, "DEMO-B")
 
         assert found["order_id"] == "ORD-B"
+
+
+class TestWhoSeesTerms:
+    """Order reads carry the deal's commercial terms only for the seller's operator."""
+
+    async def _reads(self, client, deal_id):
+        listed = (await client.get("/api/v1/orders")).json()["orders"][0]
+        one = (await client.get(f"/api/v1/orders/{listed['order_id']}")).json()
+        by_deal = (await client.get("/api/v1/orders", params={"deal_id": deal_id})).json()
+        created = (await client.post("/api/v1/orders", json={"deal_id": deal_id})).json()
+        return [listed, one, by_deal["orders"][0], created]
+
+    @pytest.mark.parametrize("caller", ["anonymous", "buyer"])
+    async def test_no_terms_without_operator_key(self, client, storage, caller):
+        deal_id = await _book_quote(client, storage)
+        if caller == "anonymous":
+            app.dependency_overrides[_get_optional_api_key_record] = lambda: None
+        else:
+            _as_buyer()
+
+        reads = await self._reads(client, deal_id)
+
+        assert all("terms" not in r for r in reads)
+        assert all(r["deal_id"] == deal_id and r["status"] == "approved" for r in reads)
+
+    async def test_operator_sees_terms_everywhere(self, client, storage):
+        deal_id = await _book_quote(client, storage)
+        _as_operator()
+
+        reads = await self._reads(client, deal_id)
+
+        assert [r["terms"]["budget"] for r in reads] == [141_300.0] * 4
+
+    async def test_new_order_for_deal_has_no_terms_without_operator(self, client, storage):
+        await storage.set_deal(
+            "DEMO-NOORDER",
+            {
+                "deal_id": "DEMO-NOORDER",
+                "status": "confirmed",
+                "actual_price_cpm": 9.0,
+                "impressions": 1000,
+            },
+        )
+        app.dependency_overrides[_get_optional_api_key_record] = lambda: None
+
+        resp = await client.post("/api/v1/orders", json={"deal_id": "DEMO-NOORDER"})
+
+        assert resp.status_code == 200
+        assert "terms" not in resp.json()
+        assert resp.json()["deal_id"] == "DEMO-NOORDER"
+
+    async def test_operator_order_without_deal_has_null_terms(self, client, storage):
+        _as_operator()
+
+        resp = await client.post("/api/v1/orders", json={})
+
+        assert "terms" in resp.json() and resp.json()["terms"] is None
+
+    async def test_service_default_leaves_terms_off(self, client, storage):
+        deal_id = await _book_quote(client, storage)
+        order_id = (await storage.get_deal(deal_id))["order_id"]
+
+        assert "terms" not in await order_service.get_order(order_id)
+        assert "terms" not in (await order_service.list_orders())["orders"][0]
+        assert "terms" in await order_service.get_order(order_id, include_terms=True)
+
+    async def test_mcp_tools_leave_terms_off(self, client, storage):
+        import json
+
+        from ad_seller.interfaces.mcp_server import create_order, list_orders
+
+        deal_id = await _book_quote(client, storage)
+
+        listed = json.loads(await list_orders(deal_id=deal_id))
+        created = json.loads(await create_order(deal_id=deal_id))
+
+        assert "terms" not in listed["orders"][0]
+        assert "terms" not in created
+        assert created["order_id"] == listed["orders"][0]["order_id"]

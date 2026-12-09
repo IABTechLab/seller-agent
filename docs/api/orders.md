@@ -14,6 +14,8 @@ When a deal stops trading, its order is cancelled: bulk `cancel`, deprecation, a
 
 `GET /api/v1/orders`, `GET /api/v1/orders/{order_id}` and `POST /api/v1/orders` return a `terms` object read from the order's deal, so the terms follow any change to the deal. It is `null` for an order without a deal.
 
+`terms` carry the buyer's negotiated rate and budget, so they are returned **only to the seller's operator** (operator API key). For a buyer key or no key the `terms` field is left out, and so it is from the MCP `list_orders` and `create_order` tools. The booking buyer will see its own deals' terms once deal ownership (#185) is in place.
+
 | Field | Description |
 |-------|-------------|
 | `deal_status` | Current status of the deal |
