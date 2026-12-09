@@ -347,6 +347,30 @@ class TestProposalFlightDates:
         assert result["status"] == "failed"
         assert _entries(result, code=code, stage="receive_proposal"), result["errors"]
 
+    @pytest.mark.parametrize("suffix", ["T00:00:00Z", "T00:00:00+05:30", "T00:00:00"])
+    async def test_midnight_date_times_are_accepted(self, suffix):
+        result = await _run_flow(
+            _proposal_data(start_date=_days(7) + suffix, end_date=_days(36) + suffix),
+            products={"ctv-premium-sports": _proposal_product()},
+        )
+        assert not _entries(result, stage="receive_proposal"), result["errors"]
+
+    @pytest.mark.parametrize(
+        ("start", "end", "code"),
+        [
+            ("2020-01-01T00:00:00Z", "2020-01-31T00:00:00Z", "flight_start_in_past"),
+            (_days(10) + "T00:00:00Z", _days(3) + "T00:00:00Z", "flight_end_before_start"),
+            (_days(7) + "T10:30:00Z", _days(36), "invalid_flight_dates"),
+        ],
+    )
+    async def test_date_time_windows_get_the_same_errors_as_dates(self, start, end, code):
+        result = await _run_flow(
+            _proposal_data(start_date=start, end_date=end),
+            products={"ctv-premium-sports": _proposal_product()},
+        )
+        assert result["status"] == "failed"
+        assert _entries(result, code=code, stage="receive_proposal"), result["errors"]
+
     async def test_missing_dates_still_report_missing_fields(self):
         data = _proposal_data()
         del data["start_date"]

@@ -5,7 +5,7 @@ are inclusive. "Today" is the UTC date, with one day of grace so a start of
 today in any time zone (UTC-12 to UTC+14) is accepted.
 """
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any, Iterable, Optional
 
 from fastapi import HTTPException
@@ -24,18 +24,32 @@ class FlightDateError(ValueError):
 
 
 def _parse(value: object, field: str) -> date:
+    """A flight date from a date, or an ISO 8601 date-time at midnight.
+
+    Same rule as the shared ``QuoteRequest`` model, so quotes and proposals
+    accept the same values: a date-time is reduced to its date only when its
+    time is midnight (any UTC offset); a time of day is rejected.
+    """
     if isinstance(value, datetime):
         return value.date()
     if isinstance(value, date):
         return value
     if isinstance(value, str):
+        text = value.strip()
         try:
-            return date.fromisoformat(value.strip())
+            return date.fromisoformat(text)
         except ValueError:
             pass
+        try:
+            moment = datetime.fromisoformat(text)
+        except ValueError:
+            pass
+        else:
+            if moment.time() == time():
+                return moment.date()
     raise FlightDateError(
         "invalid_flight_dates",
-        f"{field} must be a YYYY-MM-DD date, got {value!r}.",
+        f"{field} must be a YYYY-MM-DD date or a date-time at midnight, got {value!r}.",
     )
 
 

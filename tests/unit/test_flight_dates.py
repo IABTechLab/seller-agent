@@ -53,6 +53,47 @@ class TestResolveFlightDates:
     def test_start_one_day_back_is_accepted_for_time_zones_behind_utc(self):
         assert resolve_flight_dates(_days(-1), _days(10), today=TODAY)[0] == _days(-1)
 
+    @pytest.mark.parametrize(
+        "value",
+        ["2027-01-01", "2027-01-01T00:00:00Z", "2027-01-01T00:00:00+05:30", "2027-01-01T00:00:00"],
+    )
+    def test_dates_and_midnight_date_times_resolve_to_the_date(self, value):
+        assert resolve_flight_dates(value, "2027-01-31", today=TODAY) == (
+            "2027-01-01",
+            "2027-01-31",
+        )
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "2027-01-01T10:30:00Z",
+            "2027-01-01T00:00:01Z",
+            "2027-01-01T23:59:59+05:30",
+            "01/01/2027",
+            "2027-13-01T00:00:00Z",
+        ],
+    )
+    def test_time_of_day_and_garbage_are_invalid(self, value):
+        with pytest.raises(FlightDateError) as err:
+            resolve_flight_dates(value, "2027-01-31", today=TODAY)
+        assert err.value.code == "invalid_flight_dates"
+
+    def test_rule_matches_the_shared_quote_model(self):
+        from iab_agentic_primitives.protocol import QuoteRequest
+
+        for value in ["2027-01-01T00:00:00Z", "2027-01-01T00:00:00+05:30", "2027-01-01T10:30:00Z"]:
+            try:
+                wire = QuoteRequest(
+                    idempotency_key="k", product_id="p", deal_type="PD", flight_start=value
+                ).flight_start.isoformat()
+            except ValueError:
+                wire = None
+            try:
+                ours = resolve_flight_dates(value, "2027-01-31", today=TODAY)[0]
+            except FlightDateError:
+                ours = None
+            assert ours == wire, value
+
     def test_no_dates_default_to_today_plus_default_length(self):
         assert resolve_flight_dates(None, None, today=TODAY) == (
             _days(0),
