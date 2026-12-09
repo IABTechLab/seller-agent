@@ -6,6 +6,14 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Added
 
+- `POST /api/v1/deals/{deal_id}/cancel`, `POST /api/v1/deals/{deal_id}/makegoods`
+  and `GET /api/v1/deals/{deal_id}/makegoods`, for the booking buyer or the
+  operator. The booking buyer is recorded on the deal as the full identity of
+  its API key (agency, advertiser and seat) and is kept when the deal is
+  migrated. Deals booked before this release record no buyer, so only the
+  operator can cancel them or request makegoods; keep a buyer's agency,
+  advertiser and seat unchanged when rotating its key.
+
 - MCP `create_order` tool (AI-11), mirroring `POST /api/v1/orders`. An
   MCP-only flow could previously book and distribute a deal but had no
   tool to turn it into an order, dead-ending at "distributed." `metadata`

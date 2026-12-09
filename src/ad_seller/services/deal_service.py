@@ -1656,7 +1656,9 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         or old_deal.get("actual_price_cpm")
         or old_deal.get("pricing", {}).get("final_cpm"),
         "currency": old_deal.get("currency", "USD"),
-        "impressions": request.impressions or old_deal.get("impressions"),
+        "impressions": request.impressions
+        or old_deal.get("impressions")
+        or (old_deal.get("terms") or {}).get("impressions"),
         "flight_start": request.flight_start
         or old_deal.get("flight_start")
         or now.strftime("%Y-%m-%d"),
@@ -1664,6 +1666,7 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         or old_deal.get("flight_end")
         or (now + timedelta(days=30)).strftime("%Y-%m-%d"),
         "buyer_seat_ids": request.buyer_seat_ids or old_deal.get("buyer_seat_ids", []),
+        "buyer_id": old_deal.get("buyer_id"),
         # Lineage
         "parent_deal_id": deal_id,
         "migration_reason": request.reason,

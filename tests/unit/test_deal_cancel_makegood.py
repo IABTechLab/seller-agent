@@ -628,3 +628,107 @@ class TestAuthBeforeLookup:
         ]
 
         assert statuses == [404, 404, 404]
+
+
+class TestMigratedDealKeepsOwner:
+    """A deal replaced by migration still belongs to the buyer that booked the original."""
+
+    OWNER_ID = "agency:ag-2|advertiser:adv-shared"
+
+    async def _migrate(self, mock_storage, deal_id, **overrides):
+        fields = dict(
+            deal_type=None,
+            product_id=None,
+            max_cpm=None,
+            impressions=None,
+            flight_start=None,
+            flight_end=None,
+            buyer_seat_ids=None,
+            reason="better path",
+        )
+        fields.update(overrides)
+        request = SimpleNamespace(**fields)
+        from ad_seller.services import deal_service
+
+        with patch("ad_seller.storage.factory.get_storage", return_value=mock_storage):
+            result = await deal_service.migrate_deal(deal_id, request)
+        return result["new_deal_id"]
+
+    @pytest.mark.parametrize(
+        "deal",
+        [
+            _quote_deal(buyer_id=OWNER_ID),
+            _template_deal(buyer_id=OWNER_ID),
+        ],
+        ids=["quote-booked", "template"],
+    )
+    async def test_owner_can_cancel_and_makegood_the_replacement(self, client, mock_storage, deal):
+        _seed(mock_storage, dict(deal))
+        booked = deal.get("impressions") or deal["terms"]["impressions"]
+        new_id = await self._migrate(mock_storage, deal["deal_id"])
+
+        replacement = mock_storage._store[f"deal:{new_id}"]
+        assert (replacement["buyer_id"], replacement["impressions"]) == (self.OWNER_ID, booked)
+
+        _as(AGENCY_Y)
+        assert (await _cancel(client, new_id, cancel_pct=0.3)).status_code == 403
+
+        _as(AGENCY_X_ROTATED)
+        makegood = await _makegood(client, new_id)
+        cancel = await _cancel(client, new_id, cancel_pct=0.3)
+        assert makegood.status_code == 202, makegood.text
+        assert cancel.status_code == 200, cancel.text
+        assert cancel.json()["remaining_impressions"] == round(booked * 0.7)
+
+    async def test_operator_can_cancel_part_of_a_migrated_quote_deal(self, client, mock_storage):
+        _seed(mock_storage, _quote_deal(buyer_id=self.OWNER_ID))
+        new_id = await self._migrate(mock_storage, "DEMO-QTE0001")
+        _as(OPERATOR)
+
+        resp = await _cancel(client, new_id, cancel_pct=0.5)
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["remaining_impressions"] == 500_000
+
+    async def test_requested_impressions_still_win(self, client, mock_storage):
+        _seed(mock_storage, _quote_deal(buyer_id=self.OWNER_ID))
+
+        new_id = await self._migrate(mock_storage, "DEMO-QTE0001", impressions=250_000)
+
+        assert mock_storage._store[f"deal:{new_id}"]["impressions"] == 250_000
+
+    async def test_ownerless_deal_stays_ownerless(self, client, mock_storage):
+        _seed(mock_storage, _template_deal(buyer_id=None))
+
+        new_id = await self._migrate(mock_storage, "DEMO-TPL0001")
+
+        assert mock_storage._store[f"deal:{new_id}"]["buyer_id"] is None
+        _as(AGENCY_X)
+        assert (await _cancel(client, new_id, cancel_pct=1.0)).status_code == 403
+
+    async def test_owner_survives_two_migrations(self, client, mock_storage):
+        _seed(mock_storage, _quote_deal(buyer_id=self.OWNER_ID))
+        first = await self._migrate(mock_storage, "DEMO-QTE0001")
+        second = await self._migrate(mock_storage, first, reason="second hop")
+
+        replacement = mock_storage._store[f"deal:{second}"]
+        assert (replacement["buyer_id"], replacement["impressions"]) == (self.OWNER_ID, 1_000_000)
+        _as(AGENCY_X_ROTATED)
+        assert (await _cancel(client, second, cancel_pct=0.5)).status_code == 200
+        _as(AGENCY_Y)
+        assert (await _cancel(client, second, cancel_pct=0.5)).status_code == 403
+
+    async def test_mcp_migration_keeps_the_owner(self, client, mock_storage):
+        import json
+
+        from ad_seller.interfaces.mcp_server import migrate_deal as mcp_migrate_deal
+
+        _seed(mock_storage, _quote_deal(buyer_id=self.OWNER_ID))
+        with patch("ad_seller.storage.factory.get_storage", return_value=mock_storage):
+            result = json.loads(await mcp_migrate_deal("DEMO-QTE0001", reason="via mcp"))
+
+        new_id = result["new_deal_id"]
+        replacement = mock_storage._store[f"deal:{new_id}"]
+        assert (replacement["buyer_id"], replacement["impressions"]) == (self.OWNER_ID, 1_000_000)
+        _as(AGENCY_X_ROTATED)
+        assert (await _cancel(client, new_id, cancel_pct=0.3)).status_code == 200

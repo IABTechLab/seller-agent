@@ -154,6 +154,8 @@ Registry reads are public; mutations require an operator credential.
 
 Only the buyer that booked a deal, or the seller's operator, can cancel it or request makegoods. The booking buyer is recorded on the deal, as the full identity of the API key it booked with (agency, advertiser and seat), when the deal is booked from a quote or a template. Two agencies buying for the same advertiser are therefore different buyers, while another key with the same identity is the same buyer. A deal with no recorded buyer (curated deals, and deals booked before the buyer was recorded) can only be changed by the operator. Anyone else gets 403 `buyer_mismatch`; no key gets 401, checked before the deal is looked up.
 
+The buyer is matched on its exact identity, so keep the same agency, advertiser and seat when rotating a buyer's key: a key that adds or drops a seat, or carries only the agency, is a different buyer and can't change earlier deals. Deals booked before this release record no buyer, so only the operator can cancel them or request makegoods on them. A deal replaced by migration keeps its buyer, so the booking buyer can still cancel the replacement.
+
 `POST /api/v1/deals/{deal_id}/cancel` takes `{"cancel_pct": 0-1, "reason": "...", "effective_date": "YYYY-MM-DD", "idempotency_key": "..."}` (the last two optional; `effective_date` defaults to today, UTC):
 
 - `cancel_pct: 1.0` effective today sets the deal to `cancelled`, and the response reports `remaining_impressions: 0`. The deal's `terms.impressions` keeps the booked volume as the contract record; the cancellation record carries `impressions_before` and `impressions_after: 0`. With a later `effective_date` the deal stays live and its flight ends the day before.
