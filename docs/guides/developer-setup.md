@@ -109,7 +109,7 @@ Save the printed API key — it is shown only once. Subsequent operator keys can
 
 **Server on a public HTTPS URL:** your team adds it in Claude as a custom connector (**Customize > Connectors > Add custom connector**) with the URL `https://your-server.example.com/mcp/`, signing in with the operator key from Step 6 as an **API key** sent as **Authorization: Bearer**. Claude connects from Anthropic's cloud, so the URL must be reachable from the internet on the standard HTTPS port.
 
-**Server on `localhost` or a private network:** create a `claude_desktop_config.json` that runs the [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) bridge (needs Node.js):
+**Server on `localhost` or a private network:** create a `claude_desktop_config.json` that runs the [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) bridge (needs Node.js 18 or newer):
 
 ```json
 {
@@ -131,7 +131,7 @@ Save the printed API key — it is shown only once. Subsequent operator keys can
 }
 ```
 
-> Keep the trailing slash on `/mcp/`. `mcp-remote` accepts plain `http://` only for `localhost`; for another host use HTTPS, or add `--allow-http` on a trusted private network only. The header is written without spaces, with the value in `env`, because Claude Desktop on Windows splits `args` that contain spaces. Don't use `uvx mcp-remote`: `mcp-remote` is a Node.js package, and the PyPI package with that name is an unrelated empty placeholder.
+> Keep the trailing slash on `/mcp/`. For a host other than `localhost` use HTTPS, or add `--allow-http` on a trusted private network only. The header is written without spaces, with the value in `env`, because Claude Desktop on Windows splits `args` that contain spaces. Don't use `uvx mcp-remote`: `mcp-remote` is a Node.js package, and the PyPI package with that name is an unrelated empty placeholder.
 
 ## Step 8: Hand Off
 

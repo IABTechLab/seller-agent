@@ -42,7 +42,7 @@ ChatGPT will call your seller agent's MCP tools and show the results inline.
 
 ### Getting Started After Setup
 
-ChatGPT does not show the seller agent's MCP prompts (which Claude lists in its **+** menu). Instead, use natural language to trigger the same actions:
+ChatGPT does not show the seller agent's MCP prompts. Instead, use natural language to trigger the same actions:
 
 | Instead of... | Say... |
 |---|---|
