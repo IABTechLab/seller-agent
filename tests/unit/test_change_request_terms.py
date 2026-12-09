@@ -23,6 +23,7 @@ from ad_seller.models.change_request import (  # noqa: E402
     FieldDiff,
     classify_severity,
 )
+from ad_seller.services.change_request_terms import current_value  # noqa: E402
 
 TEMPLATE_DEAL = {
     "deal_id": "DEAL-TPL",
@@ -532,3 +533,99 @@ class TestExpiredDeals:
 
         assert resp.status_code == 404
         assert resp.json()["detail"]["error"] == "deal_not_found"
+
+
+CURATED_DEAL = {
+    "deal_id": "CUR-1",
+    "deal_type": "PMP",
+    "status": "confirmed",
+    "product_id": "p",
+    "base_cpm": 15.0,
+    "curator_fee_cpm": 1.5,
+    "total_cpm": 16.5,
+    "currency": "USD",
+    "impressions": 100_000,
+    "flight_start": "2027-03-01",
+    "flight_end": "2027-03-31",
+}
+
+
+class TestCuratedDealPrice:
+    """A curated deal keeps its price as a top-level total_cpm."""
+
+    def _cr(self, mock_storage):
+        (key,) = _crs(mock_storage)
+        return mock_storage._store[key]
+
+    async def test_correct_old_value_is_accepted_and_applied(self, client, mock_storage):
+        order = _seed(mock_storage, CURATED_DEAL)
+
+        cr = await _create(
+            client, order, "pricing", [{"field": "final_cpm", "old_value": 16.5, "new_value": 18.0}]
+        )
+        assert cr.status_code == 200, cr.text
+        applied = await _approve_and_apply(client, cr.json()["change_request_id"])
+
+        assert applied.status_code == 200, applied.text
+        deal = mock_storage._store["deal:CUR-1"]
+        assert current_value(deal, "final_cpm") == 18.0
+        assert (deal["base_cpm"], deal["curator_fee_cpm"], deal["total_cpm"]) == (15.0, 1.5, 16.5)
+
+    async def test_wrong_old_value_is_stale(self, client, mock_storage):
+        order = _seed(mock_storage, CURATED_DEAL)
+
+        resp = await _create(
+            client, order, "pricing", [{"field": "final_cpm", "old_value": 20.0, "new_value": 18.0}]
+        )
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["error"] == "stale_change"
+        assert "16.5" in resp.json()["detail"]["message"]
+        assert _crs(mock_storage) == []
+
+    async def test_missing_old_value_records_the_stored_price(self, client, mock_storage):
+        order = _seed(mock_storage, CURATED_DEAL)
+
+        resp = await _create(client, order, "pricing", [{"field": "final_cpm", "new_value": 18.0}])
+
+        assert resp.status_code == 200, resp.text
+        assert self._cr(mock_storage)["diffs"][0]["old_value"] == 16.5
+
+    async def test_second_change_reads_the_applied_price(self, client, mock_storage):
+        order = _seed(mock_storage, CURATED_DEAL)
+        first = await _create(client, order, "pricing", [{"field": "final_cpm", "new_value": 18.0}])
+        await _approve_and_apply(client, first.json()["change_request_id"])
+
+        retry = await _create(
+            client, order, "pricing", [{"field": "final_cpm", "old_value": 16.5, "new_value": 19.0}]
+        )
+        follow_up = await _create(
+            client, order, "pricing", [{"field": "final_cpm", "old_value": 18.0, "new_value": 19.0}]
+        )
+
+        assert retry.status_code == 409
+        assert retry.json()["detail"]["error"] == "stale_change"
+        assert follow_up.status_code == 200, follow_up.text
+
+    async def test_apply_after_price_moved_is_stale(self, client, mock_storage):
+        order = _seed(mock_storage, CURATED_DEAL)
+        cr = await _create(client, order, "pricing", [{"field": "final_cpm", "new_value": 18.0}])
+        mock_storage._store["deal:CUR-1"]["total_cpm"] = 17.0
+
+        resp = await _approve_and_apply(client, cr.json()["change_request_id"])
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["error"] == "stale_change"
+        assert current_value(mock_storage._store["deal:CUR-1"], "final_cpm") == 17.0
+
+    async def test_wrong_type_is_rejected(self, client, mock_storage):
+        order = _seed(mock_storage, CURATED_DEAL)
+
+        resp = await _create(client, order, "pricing", [{"field": "final_cpm", "new_value": "18"}])
+
+        assert resp.status_code == 422
+        assert resp.json()["detail"]["error"] == "invalid_value"
+
+    def test_actual_price_wins_over_total_cpm(self):
+        assert current_value({**CURATED_DEAL, "actual_price_cpm": 18.0}, "final_cpm") == 18.0
+        assert current_value(CURATED_DEAL, "final_cpm") == 16.5

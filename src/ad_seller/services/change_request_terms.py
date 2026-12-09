@@ -60,6 +60,7 @@ def current_value(deal: dict[str, Any], field: str) -> Any:
             deal.get("actual_price_cpm"),
             _pricing(deal).get("final_cpm"),
             _pricing(deal).get("total_cpm"),
+            deal.get("total_cpm"),
         ):
             if value is not None:
                 return value
