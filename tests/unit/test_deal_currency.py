@@ -295,6 +295,36 @@ class TestDealsApiPush:
         deal = captured["deal"]
         assert (deal.currency, deal.openrtb_params["bidfloorcur"]) == (expected, expected)
 
+    @pytest.mark.parametrize("price", [None, 12.0])
+    async def test_push_without_stored_deal_uses_seller_currency(
+        self, gbp_seller, mock_storage, price
+    ):
+        request = SimpleNamespace(
+            deal_id="DEMO-UNSTORED",
+            buyer_urls=["http://buyer.example/deals"],
+            buyer_api_keys=None,
+            deal_type=None,
+            price=price,
+            name=None,
+            impressions=None,
+            flight_start=None,
+            flight_end=None,
+            buyer_seat_ids=None,
+        )
+        captured = {}
+
+        async def _capture(_service, deal_obj, configs):
+            captured["deal"] = deal_obj
+            return []
+
+        with (
+            patch("ad_seller.storage.factory.get_storage", AsyncMock(return_value=mock_storage)),
+            patch.object(DealsAPIService, "push_deal_to_multiple_buyers", _capture),
+        ):
+            await deal_service.push_deal_to_buyers(request)
+        deal = captured["deal"]
+        assert (deal.currency, deal.openrtb_params["bidfloorcur"]) == ("GBP", "GBP")
+
 
 # =============================================================================
 # Price text
@@ -327,3 +357,33 @@ class TestPriceText:
         negotiation_round = self._round(10.0)
         text = negotiation_round.buyer_rationale + " " + negotiation_round.rationale
         assert "$" in text and "USD" not in text
+
+
+class TestCrewToolFloorText:
+    def _rejection(self):
+        import json
+
+        from ad_seller.interfaces.agentcore.crew_tools import CreateDealTool
+
+        chat = SimpleNamespace(
+            _products={
+                "prod_001": SimpleNamespace(
+                    name="Display", base_cpm=40.0, floor_cpm=30.0, inventory_type="display"
+                )
+            }
+        )
+        runtime = SimpleNamespace(_chat=chat, _get_chat=None)
+        with patch.dict(sys.modules, {"ad_seller.interfaces.agentcore.http_main": runtime}):
+            result = CreateDealTool._create_deal_direct("prod_001", "PD", 5.0, 0)
+
+        body = json.loads(result)
+        assert body["error"] == "price_below_floor"
+        return body["message"]
+
+    def test_floor_rejection_uses_seller_currency(self, gbp_seller):
+        message = self._rejection()
+        assert message.startswith("Offered 5.00 GBP CPM")
+        assert "$" not in message
+
+    def test_usd_floor_rejection_is_unchanged(self, usd_seller):
+        assert self._rejection().startswith("Offered $5.00 CPM")

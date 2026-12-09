@@ -32,7 +32,7 @@ import httpx
 from crewai.tools import BaseTool
 from pydantic import BaseModel, Field
 
-from ...models.currency import seller_currency
+from ...models.currency import format_price, seller_currency
 
 logger = logging.getLogger(__name__)
 
@@ -391,7 +391,8 @@ class CreateDealTool(BaseTool):
                 return json.dumps(
                     {
                         "error": "price_below_floor",
-                        "message": f"Offered ${max_cpm:.2f} CPM is below what the seller "
+                        "message": f"Offered {format_price(max_cpm, seller_currency())} CPM "
+                        "is below what the seller "
                         "accepts for this product. Request a quote for the current price.",
                         "buyer_max_cpm": max_cpm,
                         "product_id": product_id,

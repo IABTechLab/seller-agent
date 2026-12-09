@@ -1054,7 +1054,11 @@ async def push_deal_to_buyers(request: Any) -> dict[str, Any]:
     # Build IAB Deal object
     deal_type = request.deal_type or (stored_deal or {}).get("deal_type", "PD")
     price = request.price or _stored_deal_cpm(stored_deal or {}) or 0
-    currency = seller_currency() if request.price else _stored_deal_currency(stored_deal or {})
+    currency = (
+        _stored_deal_currency(stored_deal)
+        if stored_deal and not request.price
+        else seller_currency()
+    )
 
     deal_obj = service.build_deal_object(
         deal_id=request.deal_id,
