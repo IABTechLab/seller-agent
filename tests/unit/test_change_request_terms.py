@@ -399,3 +399,67 @@ class TestApply:
         assert mock_storage._store["deal:DEAL-TPL"] == before
         order_meta = mock_storage._store[f"order:{order}"]["metadata"]
         assert order_meta["_changed_creative_id"] == "cr-2"
+
+
+# =============================================================================
+# Closed deals
+# =============================================================================
+
+CLOSED = ["cancelled", "deprecated", "expired", "completed", "failed"]
+
+
+class TestClosedDeals:
+    @pytest.mark.parametrize("status", CLOSED)
+    @pytest.mark.parametrize(
+        ("change_type", "diffs"),
+        [
+            ("pricing", [{"field": "final_cpm", "new_value": 40.0}]),
+            ("impressions", [{"field": "impressions", "new_value": 3_000_000}]),
+            ("creative", [{"field": "creative_id", "new_value": "c-2"}]),
+            ("cancellation", []),
+        ],
+    )
+    async def test_create_on_closed_deal_is_409(
+        self, client, mock_storage, status, change_type, diffs
+    ):
+        order = _seed(mock_storage, {**TEMPLATE_DEAL, "status": status})
+
+        resp = await _create(client, order, change_type, diffs)
+
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"]["error"] == "deal_closed"
+        assert _crs(mock_storage) == []
+
+    @pytest.mark.parametrize("status", CLOSED)
+    async def test_apply_after_deal_closed_is_409(self, client, mock_storage, status):
+        order = _seed(mock_storage, TEMPLATE_DEAL)
+        cr = (
+            await _create(client, order, "pricing", [{"field": "final_cpm", "new_value": 40.0}])
+        ).json()
+        review = await client.post(
+            f"/api/v1/change-requests/{cr['change_request_id']}/review",
+            json={"decision": "approve"},
+        )
+        assert review.status_code == 200
+        mock_storage._store["deal:DEAL-TPL"]["status"] = status
+        before = dict(mock_storage._store["deal:DEAL-TPL"])
+
+        resp = await client.post(f"/api/v1/change-requests/{cr['change_request_id']}/apply")
+
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"]["error"] == "deal_closed"
+        assert mock_storage._store["deal:DEAL-TPL"] == before
+        stored = mock_storage._store[f"change_request:{cr['change_request_id']}"]
+        assert stored["status"] == "approved"
+
+    @pytest.mark.parametrize("status", ["confirmed", "proposed", "active", "booked"])
+    async def test_open_deal_can_still_be_changed(self, client, mock_storage, status):
+        order = _seed(mock_storage, {**TEMPLATE_DEAL, "status": status})
+        cr = (
+            await _create(client, order, "pricing", [{"field": "final_cpm", "new_value": 22.0}])
+        ).json()
+
+        applied = await _approve_and_apply(client, cr["change_request_id"])
+
+        assert applied.status_code == 200, applied.text
+        assert mock_storage._store["deal:DEAL-TPL"]["actual_price_cpm"] == 22.0

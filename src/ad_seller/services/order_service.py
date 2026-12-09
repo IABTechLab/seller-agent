@@ -375,7 +375,9 @@ async def create_change_request(request: Any) -> dict[str, Any]:
             },
         )
 
-    from .change_request_terms import normalize_diffs
+    from .change_request_terms import ensure_deal_open, normalize_diffs
+
+    ensure_deal_open(deal)
 
     # Build diffs, checked against the change type and the stored deal
     diffs = normalize_diffs(
@@ -565,7 +567,7 @@ async def apply_change_request(cr_id: str) -> dict[str, Any]:
             detail={"error": "order_not_found", "message": f"Order '{order_id}' not found."},
         )
 
-    from .change_request_terms import apply_diffs, stale_fields
+    from .change_request_terms import apply_diffs, ensure_deal_open, stale_fields
 
     deal_id: str = cr.get("deal_id") or order.get("deal_id") or ""
     deal = await storage.get_deal(deal_id) if deal_id else None
@@ -574,6 +576,7 @@ async def apply_change_request(cr_id: str) -> dict[str, Any]:
             status_code=404,
             detail={"error": "deal_not_found", "message": f"Deal '{deal_id}' not found."},
         )
+    ensure_deal_open(deal)
     stale = stale_fields(deal, cr.get("diffs", []))
     if stale:
         raise HTTPException(

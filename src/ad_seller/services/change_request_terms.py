@@ -19,6 +19,24 @@ FIELDS_BY_TYPE: dict[ChangeType, frozenset[str]] = {
     ChangeType.PRICING: frozenset({"final_cpm"}),
 }
 COMMERCIAL_FIELDS: frozenset[str] = frozenset().union(*FIELDS_BY_TYPE.values())
+# Same set as deal_lifecycle_service.CLOSED_STATUSES (#185); import it from
+# there once both are merged.
+CLOSED_DEAL_STATUSES: frozenset[str] = frozenset(
+    {"cancelled", "deprecated", "expired", "completed", "failed"}
+)
+
+
+def ensure_deal_open(deal: dict[str, Any]) -> None:
+    """Raise 409 ``deal_closed`` for a deal that has stopped trading."""
+    status = deal.get("status")
+    if status in CLOSED_DEAL_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "deal_closed",
+                "message": f"Deal '{deal.get('deal_id')}' is {status} and can't be changed.",
+            },
+        )
 
 
 def _unprocessable(error: str, message: str) -> HTTPException:

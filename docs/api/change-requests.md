@@ -99,6 +99,7 @@ Every pricing change is classified as `critical` and enters `pending_approval` s
 The system validates change requests against the current order state:
 
 - Cannot modify orders in `completed`, `cancelled`, or `failed` status
+- Cannot change a deal that has stopped trading (`cancelled`, `deprecated`, `expired`, `completed` or `failed`): HTTP 409 `deal_closed`, and no change request is created
 - Cancellation is only allowed from active states (`draft`, `submitted`, `pending_approval`, `approved`, `in_progress`, `booked`)
 - Impression changes must be positive integers
 
@@ -160,6 +161,7 @@ Applies an approved change request. Requires an **operator** credential (order m
 
 - Commercial diffs are written to the **deal**, in whichever shape it stores them: `terms` and `pricing.final_cpm` for quote-booked deals, flat `flight_*`, `impressions` and `actual_price_cpm` for template and migrated deals. OpenRTB `bidfloor` follows a price change, and `ext.impressions` follows an impression change. The change is appended to the deal's `change_history`.
 - A `cancellation` request sets the deal to `cancelled`.
+- If the deal has stopped trading since the request was approved (cancelled, migrated, expired), the request is refused with HTTP 409 `deal_closed`, nothing changes and the request stays `approved`.
 - If the deal no longer has the values the request was made against (for example, it was partly cancelled after approval), the request is refused with HTTP 409 `stale_change` and nothing changes.
 - Proposed values and diffs are also recorded on the order's metadata, as before.
 
@@ -168,7 +170,7 @@ curl -X POST http://localhost:8000/api/v1/change-requests/CR-A1B2C3D4E5F6/apply 
   -H "Authorization: Bearer <operator_api_key>"
 ```
 
-Returns **409** if the change request is not in `approved` status, or `stale_change` as above.
+Returns **409** if the change request is not in `approved` status, or `deal_closed` / `stale_change` as above.
 
 Response:
 
