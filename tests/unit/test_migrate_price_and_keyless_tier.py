@@ -22,6 +22,13 @@ from ad_seller.events.bus import InMemoryEventBus
 from ad_seller.interfaces.api import deps
 from ad_seller.interfaces.api.main import _get_optional_api_key_record, app
 from ad_seller.models.agent_registry import RegisteredAgent, TrustStatus
+from ad_seller.models.api_key import (
+    API_KEY_STORAGE_PREFIX,
+    ApiKeyRecord,
+    ApiKeyRole,
+    generate_api_key,
+    hash_api_key,
+)
 from ad_seller.models.buyer_identity import AccessTier, BuyerContext, BuyerIdentity
 from ad_seller.services import deal_service
 from ad_seller.storage.sqlite_backend import SQLiteBackend
@@ -204,7 +211,9 @@ async def storage(tmp_path):
 @pytest.fixture
 async def api(storage):
     app.dependency_overrides[_get_optional_api_key_record] = lambda: None
-    app.dependency_overrides[deps._require_operator_api_key_record] = lambda: MagicMock()
+    app.dependency_overrides[deps._require_operator_api_key_record] = lambda: MagicMock(
+        role=ApiKeyRole.OPERATOR, identity=BuyerIdentity()
+    )
     with (
         patch("ad_seller.storage.factory.get_storage", AsyncMock(return_value=storage)),
         patch(
@@ -325,21 +334,36 @@ class TestMigrationPrice:
             _PRODUCT, "PD", 2_000_000
         )
 
-    async def test_keyed_advertiser_reprices_at_its_tier(self, api, storage):
+    async def test_service_reprices_at_the_given_buyer_tier(self, storage):
         await storage.set_deal("DEAL-OLD", _deal())
-        record = MagicMock(identity=BuyerIdentity(agency_id="ag-1", advertiser_id="adv-1"))
-        app.dependency_overrides[_get_optional_api_key_record] = lambda: record
+        context = BuyerContext(
+            identity=BuyerIdentity(agency_id="ag-1", advertiser_id="adv-1"), is_authenticated=True
+        )
+        catalog = _catalog_with_display()
+        request = MagicMock(
+            deal_type=None,
+            product_id=None,
+            max_cpm=None,
+            impressions=2_000_000,
+            flight_start=None,
+            flight_end=None,
+            buyer_seat_ids=None,
+            reason="r",
+        )
 
-        resp = await _migrate(api, impressions=2_000_000)
+        with (
+            patch("ad_seller.storage.factory.get_storage", AsyncMock(return_value=storage)),
+            patch("ad_seller.events.bus.get_event_bus", AsyncMock(return_value=InMemoryEventBus())),
+        ):
+            result = await deal_service.migrate_deal("DEAL-OLD", request, catalog, context)
 
-        product = _catalog_with_display()["products"][_PRODUCT]
-        context = BuyerContext(identity=record.identity, is_authenticated=True)
+        product = catalog["products"][_PRODUCT]
         expected = await deal_service._seller_cpm(product, _PRODUCT, "PD", 2_000_000, context)
         assert context.effective_tier == AccessTier.ADVERTISER
-        assert resp.json()["new_deal"]["actual_price_cpm"] == expected
+        assert result["new_deal"]["actual_price_cpm"] == expected
         assert expected < await _public_cpm(_PRODUCT, "PD", 2_000_000)
 
-    async def test_body_identity_without_key_reprices_public(self, api, storage):
+    async def test_operator_reprices_at_list_whatever_the_body_claims(self, api, storage):
         await storage.set_deal("DEAL-OLD", _deal())
 
         resp = await _migrate(api, impressions=2_000_000, buyer_identity={"advertiser_id": "adv-1"})
@@ -464,3 +488,65 @@ class TestMcpMigrate:
 
         assert rejected["detail"]["error"] == "below_floor_price"
         assert carried["new_deal"]["actual_price_cpm"] == 30.0
+
+
+async def _seed_key(storage, role, **identity):
+    raw = generate_api_key()
+    record = ApiKeyRecord(
+        key_id=f"key-{role.value}",
+        key_hash=hash_api_key(raw),
+        key_prefix_hint=raw[:12] + "...",
+        identity=BuyerIdentity(**identity),
+        role=role,
+        label="migrate auth test",
+    )
+    await storage.set(f"{API_KEY_STORAGE_PREFIX}{record.key_hash}", record.model_dump(mode="json"))
+    return {"Authorization": f"Bearer {raw}"}
+
+
+class TestWhoMayMigrate:
+    """Migration deprecates the buyer's deal and can re-price it: operator only."""
+
+    @pytest.fixture
+    def real_auth(self, api):
+        app.dependency_overrides.pop(deps._require_operator_api_key_record, None)
+        app.dependency_overrides.pop(_get_optional_api_key_record, None)
+        return api
+
+    async def _migrate_as(self, client, headers, **body):
+        return await client.post(
+            "/api/v1/deals/DEAL-OLD/migrate",
+            headers=headers,
+            json={"old_deal_id": "DEAL-OLD", "impressions": 2_000_000, "reason": "r", **body},
+        )
+
+    async def test_no_key_is_401_and_nothing_changes(self, real_auth, storage):
+        await storage.set_deal("DEAL-OLD", _deal())
+
+        resp = await self._migrate_as(real_auth, {})
+
+        assert resp.status_code == 401
+        assert (await storage.get_deal("DEAL-OLD"))["status"] == "confirmed"
+        assert [d["deal_id"] for d in await storage.list_deals()] == ["DEAL-OLD"]
+
+    async def test_buyer_key_is_403_and_nothing_changes(self, real_auth, storage):
+        await storage.set_deal("DEAL-OLD", _deal())
+        buyer = await _seed_key(storage, ApiKeyRole.BUYER, agency_id="ag-1")
+
+        resp = await self._migrate_as(real_auth, buyer)
+
+        assert resp.status_code == 403
+        assert (await storage.get_deal("DEAL-OLD"))["status"] == "confirmed"
+        assert [d["deal_id"] for d in await storage.list_deals()] == ["DEAL-OLD"]
+
+    async def test_operator_key_migrates(self, real_auth, storage):
+        await storage.set_deal("DEAL-OLD", _deal())
+        operator = await _seed_key(storage, ApiKeyRole.OPERATOR)
+
+        resp = await self._migrate_as(real_auth, operator)
+
+        assert resp.status_code == 201, resp.text
+        assert (await storage.get_deal("DEAL-OLD"))["status"] == "deprecated"
+        assert resp.json()["new_deal"]["actual_price_cpm"] == await _public_cpm(
+            _PRODUCT, "PD", 2_000_000
+        )

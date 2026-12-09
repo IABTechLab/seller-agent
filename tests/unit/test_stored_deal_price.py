@@ -28,6 +28,8 @@ from httpx import ASGITransport  # noqa: E402
 
 from ad_seller.interfaces.api import deps  # noqa: E402
 from ad_seller.interfaces.api.main import _get_optional_api_key_record, app  # noqa: E402
+from ad_seller.models.api_key import ApiKeyRole  # noqa: E402
+from ad_seller.models.buyer_identity import BuyerIdentity  # noqa: E402
 from ad_seller.services import deal_service  # noqa: E402
 from ad_seller.storage.sqlite_backend import SQLiteBackend  # noqa: E402
 from tests.unit.test_curated_deal import _catalog, _make_product  # noqa: E402
@@ -161,7 +163,9 @@ async def client(storage):
         ),
     )
     app.dependency_overrides[_get_optional_api_key_record] = lambda: None
-    app.dependency_overrides[deps._require_operator_api_key_record] = lambda: MagicMock()
+    app.dependency_overrides[deps._require_operator_api_key_record] = lambda: MagicMock(
+        role=ApiKeyRole.OPERATOR, identity=BuyerIdentity()
+    )
     with (
         patch("ad_seller.storage.factory.get_storage", AsyncMock(return_value=storage)),
         patch(

@@ -564,9 +564,14 @@ async def create_curated_deal(request: CuratedDealRequest):
 async def migrate_deal(
     deal_id: str,
     request: DealMigrationRequest,
-    api_key_record=Depends(deps._get_optional_api_key_record),
+    api_key_record=Depends(deps._require_operator_api_key_record),
 ):
     """Migrate (replace) an existing deal with a new one.
+
+    Requires an operator credential (no key → 401, buyer key → 403):
+    migration deprecates the buyer's deal and can re-price it, so only the
+    seller's operator may do it until deal ownership lets the booking buyer
+    migrate its own deals.
 
     Creates a replacement deal with parent_deal_id lineage pointing
     to the old deal, then deprecates the old deal. The buyer's Deal
@@ -574,7 +579,8 @@ async def migrate_deal(
 
     The replacement keeps the agreed price when product, deal type and
     impressions are unchanged; otherwise it is re-priced at the caller's
-    verified tier. ``max_cpm`` is only a cap (422 ``below_floor_price``).
+    verified tier, which for an operator key is the public list price.
+    ``max_cpm`` is only a cap (422 ``below_floor_price``).
 
     Returns the new deal with lineage metadata.
     """
