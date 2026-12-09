@@ -463,3 +463,72 @@ class TestClosedDeals:
 
         assert applied.status_code == 200, applied.text
         assert mock_storage._store["deal:DEAL-TPL"]["actual_price_cpm"] == 22.0
+
+
+def _expires(days):
+    from datetime import datetime, timedelta
+
+    return (datetime.utcnow() + timedelta(days=days)).isoformat() + "Z"
+
+
+class TestExpiredDeals:
+    """A proposed deal past expires_at is closed whether or not anything has read it since."""
+
+    PRICING = [{"field": "final_cpm", "new_value": 39.0}]
+
+    async def test_create_on_expired_unread_deal_is_409(self, client, mock_storage):
+        order = _seed(mock_storage, {**QUOTE_DEAL, "expires_at": _expires(-1)})
+
+        resp = await _create(client, order, "pricing", self.PRICING)
+
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"]["error"] == "deal_closed"
+        assert _crs(mock_storage) == []
+        assert mock_storage._store["deal:DEAL-QTE"]["status"] == "expired"
+        assert mock_storage._store["deal:DEAL-QTE"]["pricing"]["final_cpm"] == 12.5
+
+    async def test_apply_after_deal_expired_is_409(self, client, mock_storage):
+        order = _seed(mock_storage, {**QUOTE_DEAL, "expires_at": _expires(5)})
+        cr = (await _create(client, order, "pricing", self.PRICING)).json()
+        review = await client.post(
+            f"/api/v1/change-requests/{cr['change_request_id']}/review",
+            json={"decision": "approve"},
+        )
+        assert review.status_code == 200
+        mock_storage._store["deal:DEAL-QTE"]["expires_at"] = _expires(-1)
+
+        resp = await client.post(f"/api/v1/change-requests/{cr['change_request_id']}/apply")
+
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"]["error"] == "deal_closed"
+        deal = mock_storage._store["deal:DEAL-QTE"]
+        assert (deal["status"], deal["pricing"]["final_cpm"]) == ("expired", 12.5)
+        stored = mock_storage._store[f"change_request:{cr['change_request_id']}"]
+        assert stored["status"] == "approved"
+
+    @pytest.mark.parametrize(
+        "deal",
+        [
+            {**QUOTE_DEAL, "expires_at": _expires(5)},
+            {k: v for k, v in QUOTE_DEAL.items() if k != "expires_at"},
+            {**QUOTE_DEAL, "status": "confirmed", "expires_at": _expires(-1)},
+        ],
+        ids=["proposed-before-expiry", "proposed-no-expiry", "confirmed-past-expires_at"],
+    )
+    async def test_deals_that_have_not_expired_can_be_changed(self, client, mock_storage, deal):
+        order = _seed(mock_storage, deal)
+        cr = (await _create(client, order, "pricing", self.PRICING)).json()
+
+        applied = await _approve_and_apply(client, cr["change_request_id"])
+
+        assert applied.status_code == 200, applied.text
+        assert mock_storage._store["deal:DEAL-QTE"]["pricing"]["final_cpm"] == 39.0
+
+    async def test_order_whose_deal_is_gone_is_404(self, client, mock_storage):
+        order = _seed(mock_storage, QUOTE_DEAL)
+        del mock_storage._store["deal:DEAL-QTE"]
+
+        resp = await _create(client, order, "pricing", self.PRICING)
+
+        assert resp.status_code == 404
+        assert resp.json()["detail"]["error"] == "deal_not_found"

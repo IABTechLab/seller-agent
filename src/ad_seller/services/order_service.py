@@ -364,18 +364,11 @@ async def create_change_request(request: Any) -> dict[str, Any]:
             },
         )
 
-    # A non-empty deal_id on the order must still resolve.
-    deal = await storage.get_deal(deal_id)
-    if not deal:
-        raise HTTPException(
-            status_code=404,
-            detail={
-                "error": "deal_not_found",
-                "message": f"Deal '{deal_id}' not found.",
-            },
-        )
-
+    from . import deal_service
     from .change_request_terms import ensure_deal_open, normalize_diffs
+
+    # A non-empty deal_id on the order must still resolve.
+    deal = await deal_service.get_deal(deal_id)
 
     ensure_deal_open(deal)
 
@@ -567,15 +560,16 @@ async def apply_change_request(cr_id: str) -> dict[str, Any]:
             detail={"error": "order_not_found", "message": f"Order '{order_id}' not found."},
         )
 
+    from . import deal_service
     from .change_request_terms import apply_diffs, ensure_deal_open, stale_fields
 
     deal_id: str = cr.get("deal_id") or order.get("deal_id") or ""
-    deal = await storage.get_deal(deal_id) if deal_id else None
-    if not deal:
+    if not deal_id:
         raise HTTPException(
             status_code=404,
             detail={"error": "deal_not_found", "message": f"Deal '{deal_id}' not found."},
         )
+    deal = await deal_service.get_deal(deal_id)
     ensure_deal_open(deal)
     stale = stale_fields(deal, cr.get("diffs", []))
     if stale:

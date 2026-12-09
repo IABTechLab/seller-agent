@@ -99,7 +99,7 @@ Every pricing change is classified as `critical` and enters `pending_approval` s
 The system validates change requests against the current order state:
 
 - Cannot modify orders in `completed`, `cancelled`, or `failed` status
-- Cannot change a deal that has stopped trading (`cancelled`, `deprecated`, `expired`, `completed` or `failed`): HTTP 409 `deal_closed`, and no change request is created
+- Cannot change a deal that has stopped trading (`cancelled`, `deprecated`, `expired`, `completed` or `failed`): HTTP 409 `deal_closed`, and no change request is created. A `proposed` deal past its `expires_at` counts as `expired` here (and is stored as such), as on `GET /api/v1/deals/{deal_id}`
 - Cancellation is only allowed from active states (`draft`, `submitted`, `pending_approval`, `approved`, `in_progress`, `booked`)
 - Impression changes must be positive integers
 
