@@ -497,7 +497,7 @@ class SupplyChainNodeModel(BaseModel):
     sid: str  # Seller ID within the exchange
     name: Optional[str] = None
     domain: Optional[str] = None
-    seller_type: str  # PUBLISHER, INTERMEDIARY, BOTH
+    seller_type: Optional[str] = None  # PUBLISHER, INTERMEDIARY, BOTH; None = not known
     is_direct: bool
     comment: Optional[str] = None
 
@@ -507,7 +507,7 @@ class SupplyChainResponse(BaseModel):
 
     seller_id: str
     seller_name: Optional[str] = None
-    seller_type: str  # PUBLISHER, INTERMEDIARY, BOTH
+    seller_type: Optional[str] = None  # PUBLISHER, INTERMEDIARY, BOTH; None = not known
     domain: Optional[str] = None
     is_direct: bool
     supported_deal_types: list[str]

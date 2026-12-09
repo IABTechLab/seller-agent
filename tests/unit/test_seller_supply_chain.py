@@ -49,6 +49,7 @@ def _settings(**overrides):
         seller_organization_id="pub-1",
         seller_organization_name="Example Publisher",
         seller_domain="pub.example",
+        seller_type="PUBLISHER",
         sellers_json_path=None,
     )
     fields.update(overrides)
@@ -404,3 +405,102 @@ class TestDealsCarryTheSupplyChain:
         assert QuoteResponse.model_fields["seller_id"].get_default(call_default_factory=True) == (
             "pub-1"
         )
+
+
+# =============================================================================
+# Placeholder name and an unknown seller type
+# =============================================================================
+
+
+class TestPlaceholderName:
+    def test_default_name_is_left_out(self):
+        settings = _settings(seller_organization_name="Default Publisher")
+
+        node = build_seller_schain(settings)["nodes"][0]
+
+        assert "name" not in node
+        assert describe_supply_chain(settings)["seller_name"] is None
+
+    def test_configured_name_is_kept(self):
+        assert build_seller_schain(_settings())["nodes"][0]["name"] == "Example Publisher"
+
+    def test_sellers_json_name_replaces_the_placeholder(self, tmp_path):
+        path = _sellers_json(tmp_path, [_entry("pub-1")])
+        settings = _settings(seller_organization_name="Default Publisher", sellers_json_path=path)
+
+        assert build_seller_schain(settings)["nodes"][0]["name"] == "Seller pub-1"
+
+    def test_real_settings_default_is_left_out(self, identity_env, monkeypatch):
+        monkeypatch.delenv("SELLER_ORGANIZATION_NAME", raising=False)
+
+        settings = Settings(_env_file=None)
+
+        assert settings.seller_organization_name == "Default Publisher"
+        assert "name" not in build_seller_schain(settings)["nodes"][0]
+
+
+class TestSellerTypeAndComplete:
+    def test_unknown_type_is_not_claimed_complete(self):
+        settings = _settings(seller_type=None)
+
+        schain = build_seller_schain(settings)
+        described = describe_supply_chain(settings)
+
+        assert schain["complete"] == 0
+        assert (described["seller_type"], described["is_direct"]) == (None, False)
+        assert described["schain"][0]["seller_type"] is None
+
+    @pytest.mark.parametrize(
+        ("seller_type", "complete", "direct"),
+        [("PUBLISHER", 1, True), ("INTERMEDIARY", 0, False), ("BOTH", 0, False)],
+    )
+    def test_seller_type_setting_decides_complete(self, seller_type, complete, direct):
+        settings = _settings(seller_type=seller_type)
+
+        assert build_seller_schain(settings)["complete"] == complete
+        assert describe_supply_chain(settings)["is_direct"] is direct
+
+    @pytest.mark.parametrize(
+        ("setting", "entry_type", "complete"),
+        [
+            ("INTERMEDIARY", "PUBLISHER", 1),
+            ("PUBLISHER", "INTERMEDIARY", 0),
+            (None, "PUBLISHER", 1),
+        ],
+    )
+    def test_sellers_json_overrides_the_setting(self, tmp_path, setting, entry_type, complete):
+        path = _sellers_json(tmp_path, [_entry("pub-1", entry_type)])
+
+        schain = build_seller_schain(_settings(seller_type=setting, sellers_json_path=path))
+
+        assert schain["complete"] == complete
+
+    async def test_rest_reports_an_unknown_type(self):
+        with patch("ad_seller.config.get_settings", return_value=_settings(seller_type=None)):
+            body = await get_supply_chain()
+
+        assert (body.seller_type, body.is_direct) == (None, False)
+        assert body.schain[0].seller_type is None
+
+
+class TestSellerTypeSetting:
+    @pytest.mark.parametrize(
+        ("raw", "normalized"),
+        [
+            ("publisher", "PUBLISHER"),
+            (" Intermediary ", "INTERMEDIARY"),
+            ("BOTH", "BOTH"),
+            ("", None),
+        ],
+    )
+    def test_accepted_values(self, identity_env, monkeypatch, raw, normalized):
+        monkeypatch.setenv("SELLER_TYPE", raw)
+
+        assert Settings(_env_file=None).seller_type == normalized
+
+    @pytest.mark.parametrize("raw", ["OWNER", "reseller", "PUB"])
+    def test_invalid_value_stops_startup(self, identity_env, monkeypatch, raw):
+        monkeypatch.setenv("SELLER_TYPE", raw)
+
+        with pytest.raises(ValidationError, match="SELLER_TYPE must be one of"):
+            Settings(_env_file=None)

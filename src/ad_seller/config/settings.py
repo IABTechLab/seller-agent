@@ -134,6 +134,7 @@ class Settings(BaseSettings):
     seller_organization_id: Optional[str] = None
     seller_organization_name: str = "Default Publisher"
     seller_domain: Optional[str] = None  # canonical domain of the selling system (schain asi)
+    seller_type: Optional[str] = None  # sellers.json seller_type: PUBLISHER, INTERMEDIARY, BOTH
 
     # Supply Chain Transparency
     sellers_json_path: Optional[str] = None  # Path to sellers.json file (IAB spec)
@@ -290,6 +291,14 @@ class Settings(BaseSettings):
         from ..models.supply_chain import normalize_domain
 
         return normalize_domain(value)
+
+    @field_validator("seller_type", mode="before")
+    @classmethod
+    def _validate_seller_type(cls, value: object) -> Optional[str]:
+        from ..models.supply_chain import normalize_seller_type
+
+        seller_type: Optional[str] = normalize_seller_type(value)
+        return seller_type
 
     @model_validator(mode="after")
     def _warn_on_incomplete_seller_identity(self) -> "Settings":

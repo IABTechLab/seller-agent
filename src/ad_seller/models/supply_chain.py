@@ -100,14 +100,43 @@ def normalize_domain(value: object) -> Optional[str]:
     return domain
 
 
+SELLER_TYPES = ("PUBLISHER", "INTERMEDIARY", "BOTH")
+
+
+def normalize_seller_type(value: object) -> Optional[str]:
+    """``value`` as a sellers.json ``seller_type``, ``None`` when unset.
+
+    Raises:
+        ValueError: ``value`` is not PUBLISHER, INTERMEDIARY or BOTH.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    normalized = value.strip().upper() if isinstance(value, str) else None
+    if normalized not in SELLER_TYPES:
+        raise ValueError(f"SELLER_TYPE must be one of {', '.join(SELLER_TYPES)}, got {value!r}")
+    return normalized
+
+
+def _configured_name(settings: Any) -> Optional[str]:
+    """The seller name from settings, ``None`` while it is still the settings default."""
+    from ..config.settings import Settings
+
+    name = getattr(settings, "seller_organization_name", None)
+    return None if name == Settings.model_fields["seller_organization_name"].default else name
+
+
 class SellerIdentity(BaseModel):
-    """This seller as it appears in its sellers.json and supply chain."""
+    """This seller as it appears in its sellers.json and supply chain.
+
+    ``seller_type`` is ``None`` when neither sellers.json nor ``SELLER_TYPE``
+    says what the seller is; the chain is then not claimed complete.
+    """
 
     seller_id: str
     name: Optional[str] = None
     domain: Optional[str] = None
     asi: Optional[str] = None
-    seller_type: str = "PUBLISHER"
+    seller_type: Optional[str] = None
     comment: Optional[str] = None
     contact_email: Optional[str] = None
     version: str = "1.0"
@@ -128,15 +157,17 @@ def resolve_seller_identity(settings: Any) -> SellerIdentity:
     ``SELLER_DOMAIN`` is the canonical domain of the selling system (``asi``)
     and ``SELLER_ORGANIZATION_ID`` the seller's id in it (``sid``). When
     ``SELLERS_JSON_PATH`` is set, this seller's own entry supplies its name,
-    business domain and ``seller_type``.
+    business domain and ``seller_type``; otherwise ``SELLER_TYPE`` gives the
+    type. The default organization name is a placeholder and is never used.
     """
     org_id = getattr(settings, "seller_organization_id", None)
     asi = getattr(settings, "seller_domain", None)
     identity = SellerIdentity(
         seller_id=org_id or "default",
-        name=getattr(settings, "seller_organization_name", None),
+        name=_configured_name(settings),
         domain=asi,
         asi=asi,
+        seller_type=normalize_seller_type(getattr(settings, "seller_type", None)),
         configured=bool(org_id and asi),
     )
 
