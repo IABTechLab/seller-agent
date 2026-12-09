@@ -490,3 +490,104 @@ class TestBuyerAmountCurrency:
             "path": "buyer_price",
             "reason": "Seller prices in GBP.",
         }
+
+
+_COUNTER_RESULT = {
+    "negotiation_id": "neg-1",
+    "round_number": 2,
+    "action": "counter",
+    "buyer_price": 10.5,
+    "seller_price": 11.9,
+    "status": "active",
+    "rounds_remaining": 3,
+}
+_STATUS = {
+    "negotiation_id": "neg-1",
+    "status": "active",
+    "rounds": [{"round_number": 2, "buyer_price": 10.5, "seller_price": 11.9}],
+}
+
+
+def _round_currencies(response):
+    return {response.round.buyer_price.currency, response.round.seller_price.currency}
+
+
+class TestNegotiationRoundCurrency:
+    """Negotiation rounds are priced in the seller currency, like every buyer price it accepts."""
+
+    def test_counter_round_in_seller_currency(self, seller_currency):
+        from ad_seller.interfaces.api.contract_mappers import negotiation_round_to_response
+
+        response = negotiation_round_to_response(_COUNTER_RESULT)
+
+        assert _round_currencies(response) == {"GBP"}
+        assert response.round.seller_price.amount_micros == 11_900_000
+
+    @pytest.mark.parametrize("action", ["accept", "reject"])
+    def test_terminal_round_in_seller_currency(self, seller_currency, action):
+        from iab_agentic_primitives.primitives import NegotiationAction
+
+        from ad_seller.interfaces.api.contract_mappers import terminal_round_response
+
+        response = terminal_round_response(_STATUS, NegotiationAction(action), None)
+
+        assert _round_currencies(response) == {"GBP"}
+
+    def test_empty_history_still_labelled(self, seller_currency):
+        from iab_agentic_primitives.primitives import NegotiationAction
+
+        from ad_seller.interfaces.api.contract_mappers import terminal_round_response
+
+        response = terminal_round_response(
+            {"negotiation_id": "neg-1", "rounds": []}, NegotiationAction.REJECT
+        )
+
+        assert _round_currencies(response) == {"GBP"}
+
+    def test_round_without_prices_still_labelled(self, seller_currency):
+        from iab_agentic_primitives.primitives import NegotiationAction
+
+        from ad_seller.interfaces.api.contract_mappers import terminal_round_response
+
+        status = {
+            "negotiation_id": "neg-1",
+            "rounds": [{"round_number": 1, "buyer_price": None, "seller_price": None}],
+        }
+        response = terminal_round_response(status, NegotiationAction.REJECT)
+
+        assert _round_currencies(response) == {"GBP"}
+        assert response.round.seller_price.amount_micros == 0
+
+    def test_usd_seller_unchanged(self):
+        from ad_seller.interfaces.api.contract_mappers import negotiation_round_to_response
+
+        get_settings.cache_clear()
+        assert _round_currencies(negotiation_round_to_response(_COUNTER_RESULT)) == {"USD"}
+
+    async def _message(self, client, mock_storage, action):
+        body = {"idempotency_key": f"idem-{action}", "action": action, "proposal_id": "prop-1"}
+        if action != "reject":
+            body["buyer_price"] = {"amount_micros": 10_500_000, "currency": "GBP"}
+        with (
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+            patch(
+                "ad_seller.services.negotiation_service.counter_proposal",
+                AsyncMock(return_value=_COUNTER_RESULT),
+            ),
+            patch(
+                "ad_seller.services.negotiation_service.apply_terminal_action",
+                AsyncMock(return_value=_STATUS),
+            ),
+        ):
+            return await client.post("/api/v1/negotiations/messages", json=body)
+
+    @pytest.mark.parametrize("action", ["counter", "accept", "reject"])
+    async def test_message_response_in_seller_currency(
+        self, seller_currency, client, mock_storage, action
+    ):
+        resp = await self._message(client, mock_storage, action)
+
+        assert resp.status_code == 200, resp.text
+        round_ = resp.json()["round"]
+        assert round_["seller_price"]["currency"] == "GBP"
+        assert round_["buyer_price"]["currency"] == "GBP"
