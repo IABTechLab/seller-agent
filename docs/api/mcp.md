@@ -45,8 +45,10 @@ inventory sync, deal push/distribute, GAM reporting, etc.) require an
 **operator** API key over HTTP transports. Pass it as
 `Authorization: Bearer <key>` or `X-Api-Key: <key>` (see Cursor/Codex examples
 above). Bootstrap the first key with `ad-seller create-operator-key` —
-[Authentication](authentication.md). Local stdio MCP access is trusted like
-the CLI and does not require a header.
+[Authentication](authentication.md). Every way of running this server
+(`/mcp/`, `/mcp-sse/sse`, `python -m ad_seller.interfaces.mcp_server`) serves
+HTTP, so admin tools always need the operator key; Claude Desktop reaches a
+local server through the `mcp-remote` bridge with the key in a header.
 
 ## Available Tools (41)
 

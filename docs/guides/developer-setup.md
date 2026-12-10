@@ -109,7 +109,7 @@ Save the printed API key — it is shown only once. Subsequent operator keys can
 
 **Server on a public HTTPS URL:** your team adds it in Claude as a custom connector (**Customize > Connectors > Add custom connector**) with the URL `https://your-server.example.com/mcp/`, signing in with the operator key from Step 6 as an **API key** sent as **Authorization: Bearer**. Claude connects from Anthropic's cloud, so the URL must be reachable from the internet on the standard HTTPS port.
 
-**Server on `localhost` or a private network:** create a `claude_desktop_config.json` that runs the [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) bridge (needs Node.js 18 or newer):
+**Server on `localhost` or a private network:** create a `claude_desktop_config.json` that runs the [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) bridge (needs Node.js 20.18.1 or newer):
 
 ```json
 {
@@ -118,7 +118,7 @@ Save the printed API key — it is shown only once. Subsequent operator keys can
       "command": "npx",
       "args": [
         "-y",
-        "mcp-remote",
+        "mcp-remote@0.18.1",
         "https://your-server.example.com/mcp/",
         "--header",
         "Authorization:${AUTH_HEADER}"
@@ -135,7 +135,7 @@ Save the printed API key — it is shown only once. Subsequent operator keys can
 
 ## Step 8: Hand Off
 
-Give the connector URL and operator key, or the `claude_desktop_config.json` file, to your publisher operations team. They'll connect Claude and complete the business setup (media kit, pricing, approval gates, buyer registration) through the interactive wizard.
+Give the connector URL, or the `claude_desktop_config.json` file, to your publisher operations team, with an operator key for each person. Mint one per person with `POST /auth/api-keys/operator` rather than sharing the Step 6 key, so one person's key can be revoked without locking everyone out. They'll connect Claude and complete the business setup (media kit, pricing, approval gates, buyer registration) through the interactive wizard.
 
 See [Claude Desktop Setup Guide](claude-desktop-setup.md) for their instructions.
 

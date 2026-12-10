@@ -37,7 +37,7 @@ See Anthropic's [custom connector guide](https://support.claude.com/en/articles/
 
 ### Option B: Local Bridge (Claude Desktop Only)
 
-Claude Desktop's config file starts **local commands** that it talks to over stdio. The seller agent serves MCP over HTTP, so the config runs [`mcp-remote`](https://www.npmjs.com/package/mcp-remote), a small bridge that connects the two and adds your operator key to every request. It needs Node.js 18 or newer; Claude Desktop uses the system Node.js on your `PATH`.
+Claude Desktop's config file starts **local commands** that it talks to over stdio. The seller agent serves MCP over HTTP, so the config runs [`mcp-remote`](https://www.npmjs.com/package/mcp-remote), a small bridge that connects the two and adds your operator key to every request. It needs Node.js 20.18.1 or newer: on Node.js 18 it crashes at start-up with `ReferenceError: File is not defined`. Claude Desktop uses the system Node.js on your `PATH`; check it with `node --version`.
 
 1. Start the seller agent: `uvicorn ad_seller.interfaces.api.main:app --port 8000`.
 2. In Claude Desktop, open **Settings > Developer > Edit Config** (open Settings from the Claude menu in the menu bar; newer versions also list local MCP servers under **Settings > Desktop app**). This opens `claude_desktop_config.json`:
@@ -52,7 +52,7 @@ Claude Desktop's config file starts **local commands** that it talks to over std
       "command": "npx",
       "args": [
         "-y",
-        "mcp-remote",
+        "mcp-remote@0.18.1",
         "http://localhost:8000/mcp/",
         "--header",
         "Authorization:${AUTH_HEADER}"
@@ -70,7 +70,8 @@ Claude Desktop's config file starts **local commands** that it talks to over std
 Notes:
 
 - **Keep the trailing slash** on `/mcp/`. Bare `/mcp` returns a redirect that some clients don't follow.
-- **Why the key is in `env`:** Claude Desktop on Windows doesn't escape spaces inside `args`, so `"Authorization: Bearer <key>"` would be split apart. Writing `Authorization:${AUTH_HEADER}` (no spaces) with the value in `env` works on every platform. To keep the key out of the process list as well, put `Authorization: Bearer <key>` in a file and pass `--header-file /absolute/path/to/headers.txt` instead.
+- **Why the key is in `env`:** Claude Desktop on Windows doesn't escape spaces inside `args`, so `"Authorization: Bearer <key>"` would be split apart. Writing `Authorization:${AUTH_HEADER}` (no spaces) with the value in `env` works on every platform. To keep the key out of the process list as well, put `Authorization: Bearer <key>` in a file readable only by you (`chmod 600 headers.txt`) and pass `--header-file /absolute/path/to/headers.txt` instead.
+- **Pinned version:** the config pins `mcp-remote@0.18.1`, the version these steps were tested with, so a new release can't change the setup or its Node.js requirement unnoticed. To upgrade, change the version and check it still connects.
 - **Other hosts:** for a server that isn't on `localhost`, use its `https://` URL. To use plain `http://` on a trusted private network, add `--allow-http`; `mcp-remote` says to use it only where traffic can't be intercepted.
 - **What doesn't work:** a config entry that runs `uvicorn` directly (uvicorn serves HTTP and never answers on stdio), `uvx mcp-remote` (`mcp-remote` is a Node.js package; the PyPI package with that name is an unrelated empty placeholder), or `url`/`headers` keys in `claude_desktop_config.json` (not a documented Claude Desktop format; use Option A or this bridge).
 

@@ -112,7 +112,7 @@ choice still works (then run `uvicorn` without the `uv run` prefix) — but
 
 ### For Publishers (Claude Desktop / Web / ChatGPT)
 
-Add the seller agent to Claude (desktop or web) and the setup wizard walks you through everything. For a server on a public HTTPS URL, add it as a custom connector (**Customize > Connectors > Add custom connector**, signing in with your operator key as an API key). For a local server, Claude Desktop runs the [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) bridge (needs Node.js 18 or newer):
+Add the seller agent to Claude (desktop or web) and the setup wizard walks you through everything. For a server on a public HTTPS URL, add it as a custom connector (**Customize > Connectors > Add custom connector**, signing in with your operator key as an API key). For a local server, Claude Desktop runs the [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) bridge (needs Node.js 20.18.1 or newer):
 
 ```json
 // ~/Library/Application Support/Claude/claude_desktop_config.json
@@ -120,7 +120,7 @@ Add the seller agent to Claude (desktop or web) and the setup wizard walks you t
   "mcpServers": {
     "seller-agent": {
       "command": "npx",
-      "args": ["-y", "mcp-remote", "http://localhost:8000/mcp/", "--header", "Authorization:${AUTH_HEADER}"],
+      "args": ["-y", "mcp-remote@0.18.1", "http://localhost:8000/mcp/", "--header", "Authorization:${AUTH_HEADER}"],
       "env": { "AUTH_HEADER": "Bearer <your-operator-key>" }
     }
   }
