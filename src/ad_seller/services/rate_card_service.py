@@ -57,14 +57,42 @@ async def get_rate_card_entries() -> Optional[list[dict[str, Any]]]:
     return rate_card.get("entries") or []
 
 
+def validate_entries(entries: list[Any]) -> None:
+    """Require every rate card entry to be priced in the seller currency.
+
+    Raises:
+        CurrencyMismatchError: for the first entry in another currency.
+    """
+    from ..models.currency import ensure_seller_currency
+
+    for entry in entries:
+        ensure_seller_currency(entry.currency)
+
+
 def _find_entry(
     entries: Optional[list[dict[str, Any]]], inventory_type: Optional[str]
 ) -> Optional[dict[str, Any]]:
-    """The rate card entry matching ``inventory_type``, if any."""
+    """The rate card entry matching ``inventory_type``, if any.
+
+    A stored entry in a currency other than the seller's (written before
+    ``DEFAULT_CURRENCY`` changed) is ignored, never applied as a price.
+    """
+    from ..models.currency import seller_currency
+
     if not entries or not inventory_type:
         return None
+    expected = seller_currency()
     for entry in entries:
         if entry.get("inventory_type") == inventory_type and entry.get("base_cpm") is not None:
+            currency = str(entry.get("currency") or expected).upper()
+            if currency != expected:
+                logger.warning(
+                    "Rate card entry for %s is in %s, not the seller currency %s; ignored.",
+                    inventory_type,
+                    currency,
+                    expected,
+                )
+                continue
             return entry
     return None
 

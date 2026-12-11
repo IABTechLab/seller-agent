@@ -15,6 +15,7 @@ from typing import Any, Optional
 from pydantic import BaseModel, Field
 
 from .buyer_identity import AccessTier
+from .currency import seller_currency
 
 
 class DiscountType(str, Enum):
@@ -140,7 +141,7 @@ class TieredPricingConfig(BaseModel):
     rules: list[PricingRule] = Field(default_factory=list)
 
     # Default pricing
-    default_currency: str = "USD"
+    default_currency: str = Field(default_factory=seller_currency)
     global_floor_cpm: float = 1.0
     global_ceiling_cpm: Optional[float] = None
 
