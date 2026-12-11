@@ -146,6 +146,24 @@ Registry reads are public; mutations require an operator credential.
 | POST | `/api/v1/deals` | Book a deal from a previously issued quote |
 | GET | `/api/v1/deals` | List stored deals (operator; optional wire-status filter) |
 | GET | `/api/v1/deals/{deal_id}` | Get the current status of a deal |
+| POST | `/api/v1/deals/{deal_id}/cancel` | Cancel all or part of a deal (booking buyer or operator) |
+| POST | `/api/v1/deals/{deal_id}/makegoods` | Request makegood inventory (booking buyer or operator) |
+| GET | `/api/v1/deals/{deal_id}/makegoods` | List a deal's makegood requests (booking buyer or operator) |
+
+### Cancellation and makegoods
+
+Only the buyer that booked a deal, or the seller's operator, can cancel it or request makegoods. The booking buyer is recorded on the deal, as the full identity of the API key it booked with (agency, advertiser and seat), when the deal is booked from a quote or a template. Two agencies buying for the same advertiser are therefore different buyers, while another key with the same identity is the same buyer. A deal with no recorded buyer (curated deals, and deals booked before the buyer was recorded) can only be changed by the operator. Anyone else gets 403 `buyer_mismatch`; no key gets 401, checked before the deal is looked up.
+
+The buyer is matched on its exact identity, so keep the same agency, advertiser and seat when rotating a buyer's key: a key that adds or drops a seat, or carries only the agency, is a different buyer and can't change earlier deals. Deals booked before this release record no buyer, so only the operator can cancel them or request makegoods on them. A deal replaced by migration keeps its buyer, so the booking buyer can still cancel the replacement. A `cancel` operation in `POST /api/v1/deals/bulk` (or the MCP `bulk_deal_operations` tool) works only for the operator; buyers cancel through `POST /api/v1/deals/{deal_id}/cancel`.
+
+`POST /api/v1/deals/{deal_id}/cancel` takes `{"cancel_pct": 0-1, "reason": "...", "effective_date": "YYYY-MM-DD", "idempotency_key": "..."}` (the last two optional; `effective_date` defaults to today, UTC):
+
+- `cancel_pct: 1.0` effective today sets the deal to `cancelled`, and the response reports `remaining_impressions: 0`. The deal's `terms.impressions` keeps the booked volume as the contract record; the cancellation record carries `impressions_before` and `impressions_after: 0`. With a later `effective_date` the deal stays live and its flight ends the day before.
+- A smaller `cancel_pct` reduces the deal's remaining impressions by that share.
+- A deal's `cancellation_window_days` notice period is enforced: an earlier `effective_date` gets 422 `cancellation_window`.
+- A deal already closed (`deprecated`, `expired`, `completed`, `failed`) or whose flight has ended gets 409. Repeating a full cancellation returns the existing one; an `idempotency_key` makes any retry return the original result.
+
+`POST /api/v1/deals/{deal_id}/makegoods` takes `{"shortfall_grps", "original_daypart", "target_demo", "preferred_dayparts", "notes", "idempotency_key"}` and returns 202 with the recorded request (`status: "pending_review"`) for the operator to act on. Replacement inventory is offered separately. Cancelled, deprecated, expired and failed deals get 409.
 
 ## Orders
 

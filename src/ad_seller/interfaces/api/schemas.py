@@ -39,7 +39,9 @@ from iab_agentic_primitives.protocol import DealBookingResponse
 from iab_agentic_primitives.protocol import (
     ProductAvailsSearch as ProductAvailsSearch,  # noqa: PLC0414 — explicit re-export
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from ...models.linear_tv import DEMO_PATTERN, DaypartName
 
 
 class PricingRequest(BaseModel):
@@ -695,3 +697,37 @@ class DealDeprecationRequest(BaseModel):
 
     reason: str
     replacement_deal_id: Optional[str] = None  # If replaced by another deal
+
+
+class DealCancellationRequest(BaseModel):
+    """Buyer or operator request to cancel all or part of a booked deal."""
+
+    cancel_pct: float = Field(gt=0, le=1, strict=True)  # 1.0 = full cancellation
+    reason: str = Field(min_length=1, max_length=1000)
+    effective_date: Optional[str] = None  # ISO date; defaults to today (UTC)
+    idempotency_key: Optional[str] = Field(default=None, min_length=1, max_length=200)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("reason must not be blank")
+        return value.strip()
+
+
+class DealMakegoodRequest(BaseModel):
+    """Buyer request for makegood inventory after an audience shortfall."""
+
+    shortfall_grps: float = Field(gt=0, strict=True)
+    original_daypart: DaypartName
+    target_demo: str
+    preferred_dayparts: Optional[list[DaypartName]] = None
+    notes: Optional[str] = Field(default=None, max_length=1000)
+    idempotency_key: Optional[str] = Field(default=None, min_length=1, max_length=200)
+
+    @field_validator("target_demo")
+    @classmethod
+    def _demo_code(cls, value: str) -> str:
+        if not DEMO_PATTERN.match(value):
+            raise ValueError("target_demo must be a demographic code such as A25-54, W18+ or HH")
+        return value

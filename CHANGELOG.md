@@ -6,6 +6,14 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Added
 
+- `POST /api/v1/deals/{deal_id}/cancel`, `POST /api/v1/deals/{deal_id}/makegoods`
+  and `GET /api/v1/deals/{deal_id}/makegoods`, for the booking buyer or the
+  operator. The booking buyer is recorded on the deal as the full identity of
+  its API key (agency, advertiser and seat) and is kept when the deal is
+  migrated. Deals booked before this release record no buyer, so only the
+  operator can cancel them or request makegoods; keep a buyer's agency,
+  advertiser and seat unchanged when rotating its key.
+
 - MCP `create_order` tool (AI-11), mirroring `POST /api/v1/orders`. An
   MCP-only flow could previously book and distribute a deal but had no
   tool to turn it into an order, dead-ending at "distributed." `metadata`
@@ -26,6 +34,12 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Changed
 
+- `POST /api/v1/deals/bulk` and the MCP `bulk_deal_operations` tool cancel a
+  deal only for an operator key (or an in-process MCP call). A buyer's or keyless
+  caller's `cancel` operation now fails and leaves the deal unchanged, with
+  an error pointing to `POST /api/v1/deals/{deal_id}/cancel`. Previously any
+  caller could cancel any deal this way. Create and update operations are
+  unchanged.
 - SSP approval resumes now claim an attempt atomically. `GET /approvals/{id}` responses include
   `resume_token`, an attempt identifier that is not a resume credential.
 - Custom `StorageBackend` implementations must implement `compare_and_set` before
