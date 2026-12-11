@@ -915,7 +915,9 @@ async def bulk_deal_operations(operations: str) -> str:
         )
         for o in parsed
     ]
-    results = await deal_service.bulk_deal_operations(ops)
+    results = await deal_service.bulk_deal_operations(
+        ops, cancel_allowed=await _deny_unless_operator() is None
+    )
     succeeded = sum(1 for r in results if r["success"])
     return _dumps(
         {

@@ -732,3 +732,102 @@ class TestMigratedDealKeepsOwner:
         assert (replacement["buyer_id"], replacement["impressions"]) == (self.OWNER_ID, 1_000_000)
         _as(AGENCY_X_ROTATED)
         assert (await _cancel(client, new_id, cancel_pct=0.3)).status_code == 200
+
+
+class TestBulkCancelIsOperatorOnly:
+    """POST /api/v1/deals/bulk can't cancel around the owner check on /cancel."""
+
+    OWNER_ID = "agency:ag-2|advertiser:adv-shared"
+
+    async def _bulk(self, client, *operations):
+        return await client.post("/api/v1/deals/bulk", json={"operations": list(operations)})
+
+    @pytest.mark.parametrize(
+        "caller",
+        [None, AGENCY_X, AGENCY_Y],
+        ids=["anonymous", "owner", "same-advertiser-other-agency"],
+    )
+    async def test_non_operator_bulk_cancel_leaves_the_deal(self, client, mock_storage, caller):
+        _seed(mock_storage, _template_deal(buyer_id=self.OWNER_ID))
+        _as(caller)
+
+        resp = await self._bulk(client, {"action": "cancel", "deal_id": "DEMO-TPL0001"})
+
+        assert resp.status_code == 200, resp.text
+        (result,) = resp.json()["results"]
+        assert result["success"] is False
+        assert "/cancel" in result["error"]
+        assert mock_storage._store["deal:DEMO-TPL0001"]["status"] == "confirmed"
+
+    async def test_operator_bulk_cancel_cancels(self, client, mock_storage):
+        _seed(mock_storage, _template_deal(buyer_id=self.OWNER_ID))
+        _as(OPERATOR)
+
+        resp = await self._bulk(client, {"action": "cancel", "deal_id": "DEMO-TPL0001"})
+
+        assert resp.json()["results"][0]["success"] is True
+        assert mock_storage._store["deal:DEMO-TPL0001"]["status"] == "cancelled"
+
+    async def test_unknown_deal_is_refused_before_lookup(self, client, mock_storage):
+        _as(None)
+
+        resp = await self._bulk(client, {"action": "cancel", "deal_id": "DEMO-NOPE"})
+
+        assert "not found" not in resp.json()["results"][0]["error"]
+
+    async def test_other_operations_in_the_batch_still_run(self, client, mock_storage):
+        _seed(mock_storage, _template_deal(buyer_id=self.OWNER_ID))
+        _as(AGENCY_X)
+
+        resp = await self._bulk(
+            client,
+            {"action": "update", "deal_id": "DEMO-TPL0001", "notes": "renewed"},
+            {"action": "cancel", "deal_id": "DEMO-TPL0001"},
+        )
+
+        assert [r["success"] for r in resp.json()["results"]] == [True, False]
+        deal = mock_storage._store["deal:DEMO-TPL0001"]
+        assert (deal["notes"], deal["status"]) == ("renewed", "confirmed")
+
+    async def test_service_refuses_cancel_unless_allowed(self, mock_storage):
+        from ad_seller.services import deal_service
+
+        _seed(mock_storage, _template_deal(buyer_id=self.OWNER_ID))
+        op = SimpleNamespace(action="cancel", deal_id="DEMO-TPL0001", quote_id=None, notes=None)
+        with patch("ad_seller.storage.factory.get_storage", return_value=mock_storage):
+            (result,) = await deal_service.bulk_deal_operations([op])
+
+        assert result["success"] is False
+        assert mock_storage._store["deal:DEMO-TPL0001"]["status"] == "confirmed"
+
+    @pytest.mark.parametrize(
+        ("headers", "cancelled"),
+        [({}, False), ("buyer", False), ("operator", True), (None, True)],
+        ids=["http-no-key", "http-buyer-key", "http-operator-key", "local-stdio"],
+    )
+    async def test_mcp_bulk_cancel(self, mock_storage, headers, cancelled):
+        import json
+
+        from ad_seller.interfaces import mcp_server
+        from tests.unit.test_operator_auth import _auth, _fake_mcp_context, _seed_key
+
+        _seed(mock_storage, _template_deal(buyer_id=self.OWNER_ID))
+        if headers == "buyer":
+            headers = _auth(_seed_key(mock_storage._store, role=ApiKeyRole.BUYER, key_id="k-b"))
+        elif headers == "operator":
+            headers = _auth(_seed_key(mock_storage._store, role=ApiKeyRole.OPERATOR, key_id="k-o"))
+        if headers is not None:
+            headers = {k.lower(): v for k, v in headers.items()}
+        ctx = _fake_mcp_context(headers=headers)
+        with (
+            patch.object(mcp_server.mcp, "get_context", return_value=ctx),
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+        ):
+            out = json.loads(
+                await mcp_server.bulk_deal_operations(
+                    json.dumps([{"action": "cancel", "deal_id": "DEMO-TPL0001"}])
+                )
+            )
+
+        status = mock_storage._store["deal:DEMO-TPL0001"]["status"]
+        assert (status == "cancelled") is cancelled, out

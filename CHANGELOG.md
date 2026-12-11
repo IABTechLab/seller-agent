@@ -34,6 +34,12 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Changed
 
+- `POST /api/v1/deals/bulk` and the MCP `bulk_deal_operations` tool cancel a
+  deal only for an operator key (or local stdio MCP). A buyer's or keyless
+  caller's `cancel` operation now fails and leaves the deal unchanged, with
+  an error pointing to `POST /api/v1/deals/{deal_id}/cancel`. Previously any
+  caller could cancel any deal this way. Create and update operations are
+  unchanged.
 - Index Exchange SSP connector rewritten against the real `/v3/deals` API
   (create, get, list, update, clone, troubleshoot, seat-ID to DSP
   resolution). Seat IDs that resolve to several DSPs pause for operator

@@ -781,11 +781,15 @@ def _build_seller_schain() -> dict[str, Any]:
 # =============================================================================
 
 
-async def bulk_deal_operations(operations: list[Any]) -> list[dict[str, Any]]:
+async def bulk_deal_operations(
+    operations: list[Any], *, cancel_allowed: bool = False
+) -> list[dict[str, Any]]:
     """Process a batch of deal operations (create/update/cancel).
 
     Each operation is processed independently; returns per-operation
-    result dicts (index/action/success/deal_id/error).
+    result dicts (index/action/success/deal_id/error). A cancel succeeds
+    only when ``cancel_allowed`` (the seller's operator); buyers cancel
+    through ``POST /api/v1/deals/{deal_id}/cancel``.
     """
     from ..models.quotes import DealBookingStatus, QuoteStatus
     from ..storage.factory import get_storage
@@ -858,6 +862,20 @@ async def bulk_deal_operations(operations: list[Any]) -> list[dict[str, Any]]:
                 results.append(_result(i, "create", True, deal_id=deal_id))
 
             elif op.action == "cancel":
+                if not cancel_allowed:
+                    results.append(
+                        _result(
+                            i,
+                            "cancel",
+                            False,
+                            deal_id=op.deal_id,
+                            error=(
+                                "Only the seller's operator can cancel deals in bulk; "
+                                "use POST /api/v1/deals/{deal_id}/cancel."
+                            ),
+                        )
+                    )
+                    continue
                 if not op.deal_id:
                     results.append(
                         _result(i, "cancel", False, error="deal_id is required for cancel")
