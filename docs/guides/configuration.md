@@ -12,10 +12,25 @@ with case-insensitive variable names.
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
 | `ANTHROPIC_API_KEY` | `str` | `None` | API key for the default LLM provider (see [Supported Providers](#supported-providers)). Optional to start the server; required at use time for LLM-backed flows, which raise a clear error if it is missing |
-| `SELLER_ORGANIZATION_ID` | `str` | auto-generated | Your organization ID |
+| `SELLER_ORGANIZATION_ID` | `str` | `None` | Your seller ID: the supply chain `sid`, and `seller_organization_id` / `seller_id` on products and quotes. See [Seller identity and supply chain](#seller-identity-and-supply-chain) |
 | `SELLER_ORGANIZATION_NAME` | `str` | `"Default Publisher"` | Organization display name |
+| `SELLER_DOMAIN` | `str` | `None` | Canonical domain of the system selling your deals, e.g. `pub.example` (no scheme or path). The supply chain `asi` and `domain` |
+| `SELLER_TYPE` | `str` | `None` | Your sellers.json `seller_type` when you have no sellers.json: `PUBLISHER`, `INTERMEDIARY` or `BOTH` (case-insensitive). Set `PUBLISHER` if you own the inventory |
+| `SELLERS_JSON_PATH` | `str` | `None` | Optional path to the sellers.json that lists your seller ID |
 | `SELLER_AGENT_NAME` | `str` | `"Ad Seller Agent"` | Agent name shown in discovery |
 | `SELLER_AGENT_URL` | `str` | `"http://localhost:8000"` | Public URL for agent discovery (`.well-known/agent.json`) |
+
+### Seller identity and supply chain
+
+Deals carry an OpenRTB SupplyChain object (`schain`) starting with one node for this seller: `asi` is `SELLER_DOMAIN`, `sid` is `SELLER_ORGANIZATION_ID`, and `name`/`domain` describe the business. The same identity is served by `GET /api/v1/supply-chain` and the MCP `get_supply_chain` tool. Curated deals add the curator as a second node.
+
+When `SELLERS_JSON_PATH` is set, the entry whose `seller_id` is `SELLER_ORGANIZATION_ID` supplies the name, business domain and `seller_type`. A confidential entry omits name and domain. If the file can't be read or doesn't list the seller, a warning is logged and the settings above are used.
+
+Without a sellers.json entry, `seller_type` comes from `SELLER_TYPE`. `complete` is `1` only when the seller type is `PUBLISHER`: the chain behind an `INTERMEDIARY` or `BOTH` seller isn't known here, and when neither sellers.json nor `SELLER_TYPE` says what the seller is, the chain isn't claimed complete either (`complete: 0`, `seller_type: null`, `is_direct: false`). A publisher without a sellers.json sets `SELLER_TYPE=PUBLISHER`. An invalid `SELLER_TYPE` stops the seller at startup.
+
+The node's `name` comes from sellers.json or `SELLER_ORGANIZATION_NAME`. While `SELLER_ORGANIZATION_NAME` is still its default (`Default Publisher`), it is a placeholder and is left out.
+
+Until both `SELLER_DOMAIN` and `SELLER_ORGANIZATION_ID` are set, deals carry no `schain`, the supply-chain response has an empty `schain`, and a warning is logged at startup. A placeholder identity is never published. An invalid `SELLER_DOMAIN` (for example `https://pub.example/`) stops the seller at startup.
 
 ## Protocol & API Settings
 

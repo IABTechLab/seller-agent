@@ -495,9 +495,9 @@ class SupplyChainNodeModel(BaseModel):
 
     asi: str  # Account System Identifier (domain)
     sid: str  # Seller ID within the exchange
-    name: str
-    domain: str
-    seller_type: str  # PUBLISHER, INTERMEDIARY, BOTH
+    name: Optional[str] = None
+    domain: Optional[str] = None
+    seller_type: Optional[str] = None  # PUBLISHER, INTERMEDIARY, BOTH; None = not known
     is_direct: bool
     comment: Optional[str] = None
 
@@ -506,9 +506,9 @@ class SupplyChainResponse(BaseModel):
     """Supply chain transparency response (sellers.json-like self-description)."""
 
     seller_id: str
-    seller_name: str
-    seller_type: str  # PUBLISHER, INTERMEDIARY, BOTH
-    domain: str
+    seller_name: Optional[str] = None
+    seller_type: Optional[str] = None  # PUBLISHER, INTERMEDIARY, BOTH; None = not known
+    domain: Optional[str] = None
     is_direct: bool
     supported_deal_types: list[str]
     contact_email: Optional[str] = None
