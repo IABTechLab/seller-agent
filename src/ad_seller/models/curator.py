@@ -15,7 +15,9 @@ inventory for agencies using their proprietary models.
 from enum import Enum
 from typing import Any, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from .currency import seller_currency
 
 
 class CuratorType(str, Enum):
@@ -42,7 +44,7 @@ class CuratorFee(BaseModel):
 
     fee_type: CuratorFeeType = CuratorFeeType.PERCENT
     fee_value: float = 0.0  # Amount: CPM dollars, percentage (0-100), or fixed dollars
-    currency: str = "USD"
+    currency: str = Field(default_factory=seller_currency)
 
     def calculate_fee(self, base_cpm: float, impressions: int = 0) -> float:
         """Calculate the curator fee for a given deal.

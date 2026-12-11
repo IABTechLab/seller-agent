@@ -113,6 +113,31 @@ def unsupported_capability_detail(
     return detail.model_dump(mode="json")
 
 
+def foreign_currency_detail(amount: Optional[Money], path: str) -> Optional[dict[str, Any]]:
+    """The FD-6 rejection detail when ``amount`` is not in the seller currency.
+
+    Returns ``None`` when ``amount`` is absent or already in the seller
+    currency. Amounts are never converted between currencies.
+    """
+    from ...models.currency import seller_currency
+
+    if amount is None:
+        return None
+    expected = seller_currency()
+    if amount.currency == expected:
+        return None
+    return unsupported_capability_detail(
+        [
+            {
+                "capability": f"currency:{amount.currency}",
+                "path": path,
+                "reason": f"Seller prices in {expected}.",
+            }
+        ],
+        message=f"Seller prices in {expected}; {path} is in {amount.currency}.",
+    )
+
+
 def idempotency_conflict_detail(message: str = "") -> dict[str, Any]:
     """Build the ``{"error": "idempotency_conflict", ...}`` inner detail (FD-12).
 
@@ -411,8 +436,12 @@ def negotiation_round_to_response(data: dict[str, Any]) -> NegotiationRoundRespo
     """Map the internal counter-offer result dict to the shared response.
 
     The internal ``negotiation_service.counter_proposal`` returns float
-    prices; the shared :class:`NegotiationRound` prices in :class:`Money`.
+    prices; the shared :class:`NegotiationRound` prices in :class:`Money`,
+    in the seller currency: the only currency a buyer price is accepted in.
     """
+    from ...models.currency import seller_currency
+
+    currency = seller_currency()
     rounds_remaining = data.get("rounds_remaining")
     if rounds_remaining is not None:
         rounds_remaining = max(int(rounds_remaining), 0)
@@ -421,8 +450,10 @@ def negotiation_round_to_response(data: dict[str, Any]) -> NegotiationRoundRespo
         status=NegotiationStatus(data.get("status", "active")),
         round=NegotiationRound(
             round_number=data.get("round_number", 1),
-            buyer_price=float_to_money(data.get("buyer_price", 0.0)) or Money(amount_micros=0),
-            seller_price=float_to_money(data.get("seller_price", 0.0)) or Money(amount_micros=0),
+            buyer_price=float_to_money(data.get("buyer_price", 0.0), currency)
+            or Money(amount_micros=0, currency=currency),
+            seller_price=float_to_money(data.get("seller_price", 0.0), currency)
+            or Money(amount_micros=0, currency=currency),
             action=NegotiationAction(data.get("action", "counter")),
             concession_pct=data.get("concession_pct", 0.0),
             cumulative_concession_pct=data.get("cumulative_concession_pct", 0.0),
@@ -442,7 +473,11 @@ def terminal_round_response(
     Used for the buyer's ``accept``/``reject`` moves, which do not run the
     seller's price-evaluation engine (that stays untouched). Prices are
     taken from the last recorded round; ``accept`` may echo a ``buyer_price``.
+    Both are in the seller currency, like every negotiation round.
     """
+    from ...models.currency import seller_currency
+
+    currency = seller_currency()
     rounds = status_data.get("rounds") or []
     last = rounds[-1] if rounds else {}
     buyer_p = buyer_price if buyer_price is not None else last.get("buyer_price", 0.0)
@@ -457,8 +492,10 @@ def terminal_round_response(
         status=status,
         round=NegotiationRound(
             round_number=last.get("round_number", 1),
-            buyer_price=float_to_money(buyer_p) or Money(amount_micros=0),
-            seller_price=float_to_money(seller_p) or Money(amount_micros=0),
+            buyer_price=float_to_money(buyer_p, currency)
+            or Money(amount_micros=0, currency=currency),
+            seller_price=float_to_money(seller_p, currency)
+            or Money(amount_micros=0, currency=currency),
             action=action,
             # buyer_rationale, never rationale: this response is built from
             # STORED rounds, whose internal rationale names the seller's

@@ -23,7 +23,9 @@ from abc import ABC, abstractmethod
 from enum import Enum
 from typing import Any, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from ..models.currency import seller_currency
 
 
 class SSPDealOutcomeUnknownError(Exception):
@@ -110,7 +112,7 @@ class SSPDealCreateRequest(BaseModel):
     name: Optional[str] = None
     advertiser: Optional[str] = None
     cpm: Optional[float] = None
-    currency: str = "USD"
+    currency: str = Field(default_factory=seller_currency)
     priority: Optional[str] = None
     start_date: Optional[str] = None
     end_date: Optional[str] = None

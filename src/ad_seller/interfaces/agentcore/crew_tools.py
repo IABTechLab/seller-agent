@@ -32,6 +32,8 @@ import httpx
 from crewai.tools import BaseTool
 from pydantic import BaseModel, Field
 
+from ...models.currency import format_price, seller_currency
+
 logger = logging.getLogger(__name__)
 
 _BASE_URL = os.environ.get("SELLER_AGENT_URL", "http://localhost:8001")
@@ -389,7 +391,8 @@ class CreateDealTool(BaseTool):
                 return json.dumps(
                     {
                         "error": "price_below_floor",
-                        "message": f"Offered ${max_cpm:.2f} CPM is below what the seller "
+                        "message": f"Offered {format_price(max_cpm, seller_currency())} CPM "
+                        "is below what the seller "
                         "accepts for this product. Request a quote for the current price.",
                         "buyer_max_cpm": max_cpm,
                         "product_id": product_id,
@@ -413,14 +416,14 @@ class CreateDealTool(BaseTool):
                 "cpm": round(final_cpm, 2),
                 "impressions": total_impressions,
                 "total_cost": round(total_cost, 2),
-                "currency": "USD",
+                "currency": seller_currency(),
                 "start_date": now.strftime("%Y-%m-%d"),
                 "end_date": (now + timedelta(days=30)).strftime("%Y-%m-%d"),
                 "created_at": now.isoformat(),
                 "openrtb_params": {
                     "id": deal_id,
                     "bidfloor": round(final_cpm, 2),
-                    "bidfloorcur": "USD",
+                    "bidfloorcur": seller_currency(),
                     "at": 3 if dt_str in ("PG", "PD") else 1,
                 },
                 "activation_instructions": {
@@ -430,10 +433,10 @@ class CreateDealTool(BaseTool):
             }
 
             logger.info(
-                "Deal created directly (bypassed REST auth): %s for %s at $%.2f CPM",
+                "Deal created directly (bypassed REST auth): %s for %s at %s CPM",
                 deal_id,
                 product_id,
-                final_cpm,
+                format_price(final_cpm, seller_currency()),
             )
             return json.dumps(deal, indent=2)
 

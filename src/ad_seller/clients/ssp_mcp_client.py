@@ -14,6 +14,7 @@ PubMatic's MCP tools:
 import logging
 from typing import Any, Optional
 
+from ..models.currency import format_price
 from .freewheel_mcp_client import FreeWheelMCPClient
 from .ssp_base import (
     SSPClient,
@@ -116,7 +117,7 @@ class MCPSSPClient(SSPClient):
         if request.advertiser:
             parts.append(f"for advertiser {request.advertiser}")
         if request.cpm:
-            parts.append(f"with a ${request.cpm} CPM")
+            parts.append(f"with a {format_price(request.cpm, request.currency, decimals=None)} CPM")
         if request.priority:
             parts.append(f"and priority {request.priority}")
         if request.name:

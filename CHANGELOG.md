@@ -74,9 +74,36 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   whichever ids a given message happened to carry, so a continuation leading
   with a different id continues the same negotiation rather than silently
   restarting it at round one.
+- The seller prices in the currency set by `DEFAULT_CURRENCY` (a three-letter
+  code, default `USD`) instead of always USD (#177, #183). Products, rate card
+  entries, quotes, negotiation rounds and new deals from every booking path
+  (quote, template, curated, migration) are priced in it, and quote bookings
+  carry it as OpenRTB `bidfloorcur`. Amounts are never converted: a buyer
+  price, rate card entry or catalog row in another currency is rejected.
+  A deal's currency is fixed when it is booked. DSP exports (every format,
+  including `generic`, which now has a `currency` key on each deal), the IAB
+  Deals API push and SSP distribution use the deal's own stored currency.
+  Deals stored before deals carried a currency are reported as USD and are
+  never relabelled. A migrated deal keeps the old deal's currency unless a
+  new `max_cpm` is given, which is in the seller currency; an explicit price
+  on a push or SSP distribution is also in the seller currency. Price text
+  shows `$12.50` for USD and `12.50 GBP` otherwise. **Behavior change on a
+  non-USD seller:** these fields change from `USD` to the configured code.
+  A USD seller sees no change.
 
 ### Fixed
 
+- Deal export, push and migration now read every stored deal's price
+  (#135). Curated deals (stored as flat `total_cpm`) were exported at 0
+  in the TTD, Amazon, Xandr and DV360 formats, pushed to buyers as a $0
+  deal, and migrated into a replacement with no price. The DV360 export
+  also read only template prices and truncated them to whole units
+  (`28.26` → `"28"`), and exported quote-booked deals at 0; `fixedCpm` now
+  carries the fraction in `nanos`. Migrating a quote-booked deal now
+  carries its product, impressions, flight dates and currency, which it
+  dropped before (the flight was reset to today + 30 days). Request
+  overrides (`price` on push, `max_cpm` and the term fields on migrate)
+  still take precedence.
 - The default `DEFAULT_LLM_MODEL` is now `anthropic/claude-sonnet-5-5`.
   The previous default, `anthropic/claude-sonnet-4-5-20250929`, was
   retired on the Anthropic API on 2026-11-30, so every LLM-backed flow on

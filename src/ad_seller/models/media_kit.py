@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from .audience_capabilities import AudienceCapabilities
 from .core import PricingModel
+from .currency import seller_currency
 from .pricing_type import PricingType
 
 # Migration log for legacy `audience_segment_ids` -> `audience_capabilities`
@@ -103,7 +104,7 @@ class Package(BaseModel):
     base_price: Optional[float] = None
     floor_price: Optional[float] = None
     rate_type: PricingModel = PricingModel.CPM
-    currency: str = "USD"  # ISO 4217
+    currency: str = Field(default_factory=seller_currency)  # ISO 4217
 
     # Human-readable tags for search/display (NOT taxonomy replacements)
     tags: list[str] = Field(default_factory=list)  # ["premium", "sports", "live events"]
@@ -251,7 +252,7 @@ class AuthenticatedPackageView(PublicPackageView):
     """
 
     exact_price: float
-    currency: str = "USD"
+    currency: str = Field(default_factory=seller_currency)
     placements: list[PackagePlacement] = Field(default_factory=list)
     audience_capabilities: AudienceCapabilities = Field(default_factory=AudienceCapabilities)
     negotiation_enabled: bool = False

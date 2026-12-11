@@ -418,6 +418,7 @@ async def create_deal_from_template(
         deal_type=deal_data["deal_type"],
         product_id=deal_data["product_id"],
         actual_price_cpm=deal_data["actual_price_cpm"],
+        currency=deal_data["currency"],
         impressions=deal_data["impressions"],
         flight_start=deal_data["flight_start"],
         flight_end=deal_data["flight_end"],
