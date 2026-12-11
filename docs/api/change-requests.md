@@ -4,7 +4,7 @@ Change requests handle post-deal modifications to orders. Each request is valida
 
 ## Severity Levels
 
-Severity is auto-classified based on change type and magnitude:
+Severity is auto-classified from the change type and the size of the change, measured against the deal's stored terms (never the requester's `old_value`):
 
 | Severity | Approval | Description |
 |----------|----------|-------------|
@@ -16,13 +16,27 @@ Severity is auto-classified based on change type and magnitude:
 
 | Change Type | Default Severity | Notes |
 |-------------|-----------------|-------|
-| `flight_dates` | `material` | Downgraded to `minor` if shift is 3 days or less |
+| `flight_dates` | `material` | Downgraded to `minor` only if every changed date moves 3 days or less |
 | `impressions` | `material` | |
-| `pricing` | `critical` | Upgraded to `critical` if price change >20% |
+| `pricing` | `critical` | |
 | `creative` | `minor` | Auto-approved |
 | `targeting` | `material` | |
 | `cancellation` | `critical` | |
 | `other` | `material` | |
+
+### Commercial fields
+
+A deal's commercial terms can only change through a change request of the matching type:
+
+| Change type | Fields it may change |
+|---|---|
+| `flight_dates` | `flight_start`, `flight_end` (`YYYY-MM-DD`; the flight can't end before it starts) |
+| `impressions` | `impressions` (positive integer) |
+| `pricing` | `final_cpm` (positive number, in the deal's currency) |
+
+These fields are rejected under any other change type (HTTP 422 `field_not_allowed`), and a commercial change type rejects any other field. `creative`, `targeting` and `other` changes may carry any non-commercial field. `cancellation` takes no commercial diffs.
+
+For commercial fields, `old_value` is optional. When omitted it is filled from the deal; when given it must equal the deal's current value, otherwise the request is refused with HTTP 409 `stale_change`, because the requester isn't looking at the current terms. Commercial keys in `proposed_values` must match the diffs (HTTP 422 `inconsistent_change`). An invalid value gets HTTP 422 `invalid_value` and no change request is created.
 
 ## Create a Change Request
 
@@ -78,13 +92,14 @@ curl -X POST http://localhost:8000/api/v1/change-requests \
   }'
 ```
 
-This is classified as `critical` (pricing change of 15%) and enters `pending_approval` status.
+Every pricing change is classified as `critical` and enters `pending_approval` status. `old_value` must equal the deal's current price.
 
 ### Validation Errors (422)
 
 The system validates change requests against the current order state:
 
 - Cannot modify orders in `completed`, `cancelled`, or `failed` status
+- Cannot change a deal that has stopped trading (`cancelled`, `deprecated`, `expired`, `completed` or `failed`): HTTP 409 `deal_closed`, and no change request is created. A `proposed` deal past its `expires_at` counts as `expired` here (and is stored as such), as on `GET /api/v1/deals/{deal_id}`. A quote-booked deal is stored `proposed` with an `expires_at` 30 days after booking, so until quote bookings are recorded as booked (#170), a quote-booked deal more than 30 days old refuses change requests
 - Cancellation is only allowed from active states (`draft`, `submitted`, `pending_approval`, `approved`, `in_progress`, `booked`)
 - Impression changes must be positive integers
 
@@ -142,14 +157,21 @@ Returns **409** if the change request is not in `pending_approval` status.
 
 **POST** `/api/v1/change-requests/{cr_id}/apply`
 
-Applies an approved change request to the order. Updates the order metadata with the proposed values and diffs. Requires an **operator** credential (order mutation) — anonymous → 401, buyer key → 403.
+Applies an approved change request. Requires an **operator** credential (order mutation) — anonymous → 401, buyer key → 403.
+
+- Commercial diffs are written to the **deal**, in whichever shape it stores them: `terms` and `pricing.final_cpm` for quote-booked deals, flat `flight_*`, `impressions` and `actual_price_cpm` for template and migrated deals. OpenRTB `bidfloor` follows a price change, and `ext.impressions` follows an impression change. The change is appended to the deal's `change_history`.
+- A `cancellation` request sets the deal to `cancelled`.
+- If the deal has stopped trading since the request was approved (cancelled, migrated, expired), the request is refused with HTTP 409 `deal_closed`, nothing changes and the request stays `approved`.
+- If the deal no longer has the values the request was made against (for example, it was partly cancelled after approval), the request is refused with HTTP 409 `stale_change` and nothing changes.
+- Proposed values and diffs are also recorded on the order's metadata, as before.
+- The request is marked `applied` last. If an apply is interrupted after the deal was written, calling apply again finishes the order and the request without changing the deal a second time.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/change-requests/CR-A1B2C3D4E5F6/apply \
   -H "Authorization: Bearer <operator_api_key>"
 ```
 
-Returns **409** if the change request is not in `approved` status.
+Returns **409** if the change request is not in `approved` status, or `deal_closed` / `stale_change` as above.
 
 Response:
 
@@ -157,7 +179,11 @@ Response:
 {
   "change_request_id": "CR-A1B2C3D4E5F6",
   "status": "applied",
-  "order_id": "ORD-A1B2C3D4E5F6"
+  "order_id": "ORD-A1B2C3D4E5F6",
+  "deal_id": "DEMO-A1B2C3D4E5F6",
+  "deal_changes": [
+    {"field": "impressions", "old_value": 5000000, "new_value": 8000000}
+  ]
 }
 ```
 
