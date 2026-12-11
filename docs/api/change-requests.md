@@ -33,7 +33,8 @@ Severity is auto-classified based on change type and magnitude:
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `idempotency_key` | string | **Yes** | Requester-minted opaque key (UUID recommended). A replay with the same key and body returns the original change request instead of creating a second one; the same key reused with a different body is an `idempotency_conflict` (HTTP 409). Required since [#64](https://github.com/IABTechLab/seller-agent/pull/64). |
-| `order_id` | string | Yes | The order to modify |
+| `order_id` | string | One of `order_id`, `deal_id` | The order to modify |
+| `deal_id` | string | One of `order_id`, `deal_id` | The deal to modify; resolves to the deal's order. When both are sent they must belong together (`422 order_deal_mismatch`), and a deal with no order is `404 order_not_found` |
 | `change_type` | string | Yes | One of: `flight_dates`, `impressions`, `pricing`, `creative`, `targeting`, `cancellation`, `other` |
 | `diffs` | array | No | List of field-level changes: `{field, old_value, new_value}` |
 | `proposed_values` | object | No | Key-value pairs of proposed new values |

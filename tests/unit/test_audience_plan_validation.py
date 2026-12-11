@@ -456,6 +456,7 @@ def http_client():
             ),
             "get_deal": staticmethod(lambda did: _async_return(store.get(f"deal:{did}"))),
             "set_deal": staticmethod(lambda did, data: _async_set(store, f"deal:{did}", data)),
+            "set_order": staticmethod(lambda oid, data: _async_set(store, f"order:{oid}", data)),
             # Generic KV path: booking resolves a quote's negotiation through
             # the negotiation_by_quote pointer before reading the record.
             "get": staticmethod(lambda key: _async_return(store.get(key))),

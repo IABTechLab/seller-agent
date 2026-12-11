@@ -414,6 +414,7 @@ async def create_deal_from_template(
 
     return DealFromTemplateResponse(
         deal_id=deal_data["deal_id"],
+        order_id=deal_data.get("order_id"),
         status="confirmed",
         deal_type=deal_data["deal_type"],
         product_id=deal_data["product_id"],
