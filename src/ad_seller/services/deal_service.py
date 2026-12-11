@@ -368,6 +368,7 @@ async def book_deal(request: Any) -> dict[str, Any]:
     deal_expires = now + timedelta(days=30)
 
     from ..models.quotes import QuotePricing, QuoteProductInfo, QuoteTerms
+    from .deals_api import build_openrtb_deal_params
 
     deal = DealBookingResponse(
         deal_id=deal_id,
@@ -384,13 +385,13 @@ async def book_deal(request: Any) -> dict[str, Any]:
             "dv360": f"In DV360, add deal {deal_id} under Inventory > My Inventory > Deals",
             "xandr": f"In Xandr, navigate to Deals and enter Deal ID: {deal_id}",
         },
-        openrtb_params={
-            "id": deal_id,
-            "bidfloor": quote["pricing"]["final_cpm"],
-            "bidfloorcur": "USD",
-            "at": 3 if quote["deal_type"] == "PA" else 1,
-            "wseat": [],
-        },
+        openrtb_params=build_openrtb_deal_params(
+            deal_id,
+            quote["deal_type"],
+            quote["pricing"]["final_cpm"],
+            currency=quote["pricing"].get("currency") or "USD",
+            guaranteed_impressions=(quote.get("terms") or {}).get("impressions"),
+        ),
         created_at=now.isoformat() + "Z",
     )
 
@@ -693,6 +694,7 @@ async def create_deal_from_template(
             "xandr": f"In Xandr, navigate to Deals and enter Deal ID: {deal_id}",
         },
     }
+    deal_data.update(_template_deal_openrtb(deal_id, deal_type_str, final_cpm, deal_data))
 
     # Build schain for the deal response
     deal_data["schain"] = _build_seller_schain()
@@ -733,6 +735,24 @@ def _normalize_deal_type_code(raw: str) -> Optional[str]:
     Returns ``None`` when ``raw`` matches none of the accepted spellings.
     """
     return _DEAL_TYPE_ALIASES.get(raw.upper())
+
+
+def _template_deal_openrtb(
+    deal_id: str, deal_type: str, price: float, deal_data: dict[str, Any]
+) -> dict[str, Any]:
+    """``guaranteed`` and OpenRTB deal parameters for a template-booked deal."""
+    from .deals_api import build_openrtb_deal_params
+
+    return {
+        "guaranteed": deal_type == "PG",
+        "openrtb_params": build_openrtb_deal_params(
+            deal_id,
+            deal_type,
+            price,
+            currency=deal_data["currency"],
+            guaranteed_impressions=deal_data.get("impressions"),
+        ),
+    }
 
 
 def _build_seller_schain() -> dict[str, Any]:
@@ -1006,10 +1026,23 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
         }
     else:
         # Generic format
+        from .deals_api import with_derived_auction_type
+
+        deals = [
+            {
+                **d,
+                "openrtb_params": with_derived_auction_type(
+                    d["openrtb_params"], d.get("deal_type")
+                ),
+            }
+            if d.get("openrtb_params")
+            else d
+            for d in all_deals
+        ]
         return {
             "format": "generic",
-            "deals": all_deals,
-            "count": len(all_deals),
+            "deals": deals,
+            "count": len(deals),
         }
 
 
@@ -1033,6 +1066,14 @@ async def push_deal_to_buyers(request: Any) -> dict[str, Any]:
 
     # Build IAB Deal object
     deal_type = request.deal_type or (stored_deal or {}).get("deal_type", "PD")
+    if _normalize_deal_type_code(str(deal_type)) is None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "invalid_deal_type",
+                "message": f"Deal type must be one of: PG, PD, PA. Got: {deal_type}",
+            },
+        )
     price = (
         request.price
         or (stored_deal or {}).get("actual_price_cpm")
