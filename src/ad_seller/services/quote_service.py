@@ -119,6 +119,10 @@ async def create_quote(
             },
         )
 
+    from .flight_dates import require_flight_dates
+
+    flight_start, flight_end = require_flight_dates(request.flight_start, request.flight_end)
+
     product = catalog["products"].get(request.product_id)
     if not product:
         raise HTTPException(
@@ -189,10 +193,6 @@ async def create_quote(
     # Build timestamps
     now = datetime.utcnow()
     expires_at = now + timedelta(hours=24)
-
-    # Default flight dates
-    flight_start = request.flight_start or now.strftime("%Y-%m-%d")
-    flight_end = request.flight_end or (now + timedelta(days=30)).strftime("%Y-%m-%d")
 
     # Generate quote
     quote_id = f"qt-{uuid.uuid4().hex[:12]}"

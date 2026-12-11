@@ -131,6 +131,16 @@ class ProposalHandlingFlow(Flow[ProposalState]):
                 "missing_required_fields",
                 f"Missing required fields: {missing}",
             )
+            return
+
+        from ..services.flight_dates import FlightDateError, resolve_flight_dates
+
+        try:
+            resolve_flight_dates(
+                self.state.proposal_data["start_date"], self.state.proposal_data["end_date"]
+            )
+        except FlightDateError as exc:
+            self._fail_stage("receive_proposal", exc.code, exc.message)
 
     @listen(receive_proposal)
     async def validate_product(self) -> None:

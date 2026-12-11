@@ -398,7 +398,14 @@ async def create_change_request(request: Any) -> dict[str, Any]:
     )
 
     # Validate against order state
-    errors = validate_change_request(cr, order)
+    from .flight_dates import flight_change_errors
+
+    terms = deal.get("terms") or {}
+    errors = validate_change_request(cr, order) + flight_change_errors(
+        diffs,
+        deal.get("flight_start") or terms.get("flight_start"),
+        deal.get("flight_end") or terms.get("flight_end"),
+    )
     if errors:
         cr.status = ChangeRequestStatus.FAILED
         cr.validation_errors = errors
