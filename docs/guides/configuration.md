@@ -179,9 +179,9 @@ The seller prices in one currency, set by `DEFAULT_CURRENCY`. Products, packages
 
 Deals booked from a quote, a template or a curator are priced and stored in the seller currency, their OpenRTB `bidfloorcur` is that currency, and price text in rationales, counter-offers and errors uses it (`$12.50` for USD, `12.50 GBP` otherwise). A deal's currency is fixed when it is booked:
 
-- DSP exports (`GET /api/v1/deals/export`, all formats) and the IAB Deals API push label each deal with its own stored currency. Deals stored before deals carried a currency are reported as USD, the only currency they could have been priced in.
+- DSP exports (`GET /api/v1/deals/export`, all formats; `generic` adds a `currency` key to each deal) and the IAB Deals API push label each deal with its own stored currency. Deals stored before deals carried a currency are reported as USD, the only currency they could have been priced in.
 - A migrated deal keeps the old deal's currency when it keeps the old price; a new `max_cpm` is in the seller currency.
-- A push or an SSP distribution of a stored deal uses that deal's currency. With an explicit `price` (push) or `cpm` (SSP), or with no stored deal, it uses the seller currency. Deals created by the activation flow are sent to the SSP in their own currency. The Index Exchange connector has no currency field in its request, so the deal takes the IX account's currency.
+- A push or an SSP distribution of a stored deal uses that deal's currency. With an explicit `price` (push) or `cpm` (SSP), or with no stored deal, it uses the seller currency. Deals created by the activation flow are sent to the SSP in their own currency. The Index Exchange connector sends no currency with the deal, so its floor is read in whatever currency the Index Exchange account uses.
 
 The bundled sample catalogs in `data/csv/samples/` are priced in USD. With any other `DEFAULT_CURRENCY` every sample row is left out, so the catalog is empty and the only sign is one error log per row. Use your own catalog, with a `currency` column in the seller currency or left blank.
 

@@ -387,3 +387,29 @@ class TestCrewToolFloorText:
 
     def test_usd_floor_rejection_is_unchanged(self, usd_seller):
         assert self._rejection().startswith("Offered $5.00 CPM")
+
+    def _booking_log(self, caplog):
+        from ad_seller.interfaces.agentcore.crew_tools import CreateDealTool
+
+        chat = SimpleNamespace(
+            _products={
+                "prod_001": SimpleNamespace(
+                    name="Display", base_cpm=40.0, floor_cpm=30.0, inventory_type="display"
+                )
+            }
+        )
+        runtime = SimpleNamespace(_chat=chat, _get_chat=None)
+        with (
+            patch.dict(sys.modules, {"ad_seller.interfaces.agentcore.http_main": runtime}),
+            caplog.at_level("INFO", logger="ad_seller.interfaces.agentcore.crew_tools"),
+        ):
+            CreateDealTool._create_deal_direct("prod_001", "PD", 32.5, 0)
+        return next(r.getMessage() for r in caplog.records if "created directly" in r.getMessage())
+
+    def test_booking_log_uses_seller_currency(self, gbp_seller, caplog):
+        message = self._booking_log(caplog)
+        assert message.endswith("at 32.50 GBP CPM")
+        assert "$" not in message
+
+    def test_usd_booking_log_is_unchanged(self, usd_seller, caplog):
+        assert self._booking_log(caplog).endswith("at $32.50 CPM")

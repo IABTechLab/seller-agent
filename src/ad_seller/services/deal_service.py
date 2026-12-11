@@ -371,13 +371,14 @@ async def book_deal(request: Any) -> dict[str, Any]:
 
     from ..models.quotes import QuotePricing, QuoteProductInfo, QuoteTerms
 
+    pricing = QuotePricing(**quote["pricing"])
     deal = DealBookingResponse(
         deal_id=deal_id,
         deal_type=quote["deal_type"],
         status=DealBookingStatus.PROPOSED,
         quote_id=request.quote_id,
         product=QuoteProductInfo(**quote["product"]),
-        pricing=QuotePricing(**quote["pricing"]),
+        pricing=pricing,
         terms=QuoteTerms(**quote["terms"]),
         buyer_tier=quote.get("buyer_tier", "public"),
         expires_at=deal_expires.isoformat() + "Z",
@@ -389,7 +390,7 @@ async def book_deal(request: Any) -> dict[str, Any]:
         openrtb_params={
             "id": deal_id,
             "bidfloor": quote["pricing"]["final_cpm"],
-            "bidfloorcur": "USD",
+            "bidfloorcur": pricing.currency,
             "at": 3 if quote["deal_type"] == "PA" else 1,
             "wseat": [],
         },
@@ -946,6 +947,20 @@ def _stored_deal_currency(deal: dict[str, Any]) -> str:
     return deal.get("currency") or pricing_currency or "USD"
 
 
+def _outgoing_deal_currency(stored_deal: Optional[dict[str, Any]], explicit_price: Any) -> str:
+    """The currency to send a deal out in.
+
+    A stored deal keeps its own currency unless the caller supplies a new price,
+    which is in the seller currency.
+    """
+    currency: str = (
+        _stored_deal_currency(stored_deal)
+        if stored_deal and not explicit_price
+        else seller_currency()
+    )
+    return currency
+
+
 def _dv360_money(cpm: Optional[float], currency: str) -> dict[str, Any]:
     units, nanos = divmod(round((cpm or 0) * 1_000_000_000), 1_000_000_000)
     return {"currencyCode": currency, "units": str(units), "nanos": nanos}
@@ -1028,7 +1043,7 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
         # Generic format
         return {
             "format": "generic",
-            "deals": all_deals,
+            "deals": [{**d, "currency": _stored_deal_currency(d)} for d in all_deals],
             "count": len(all_deals),
         }
 
@@ -1054,11 +1069,7 @@ async def push_deal_to_buyers(request: Any) -> dict[str, Any]:
     # Build IAB Deal object
     deal_type = request.deal_type or (stored_deal or {}).get("deal_type", "PD")
     price = request.price or _stored_deal_cpm(stored_deal or {}) or 0
-    currency = (
-        _stored_deal_currency(stored_deal)
-        if stored_deal and not request.price
-        else seller_currency()
-    )
+    currency = _outgoing_deal_currency(stored_deal, request.price)
 
     deal_obj = service.build_deal_object(
         deal_id=request.deal_id,
@@ -1275,6 +1286,7 @@ async def distribute_deal_via_ssp(request: Any) -> dict[str, Any]:
         name=request.name,
         advertiser=request.advertiser,
         cpm=request.cpm,
+        currency=_outgoing_deal_currency(stored_deal, request.cpm),
         buyer_seat_ids=request.buyer_seat_ids or (stored_deal or {}).get("buyer_seat_ids", []),
         account_id=getattr(request, "account_id", None) or (stored_deal or {}).get("account_id"),
         start_date=request.start_date or (stored_deal or {}).get("flight_start"),

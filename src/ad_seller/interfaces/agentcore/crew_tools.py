@@ -433,10 +433,10 @@ class CreateDealTool(BaseTool):
             }
 
             logger.info(
-                "Deal created directly (bypassed REST auth): %s for %s at $%.2f CPM",
+                "Deal created directly (bypassed REST auth): %s for %s at %s CPM",
                 deal_id,
                 product_id,
-                final_cpm,
+                format_price(final_cpm, seller_currency()),
             )
             return json.dumps(deal, indent=2)
 
