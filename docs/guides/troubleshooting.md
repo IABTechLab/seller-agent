@@ -6,7 +6,7 @@ This guide covers common problems you may encounter running the IAB Tech Lab Sel
 
 ## Health Check Failures
 
-The `/health` endpoint and the `/status` slash command run a suite of checks. Each check and what a failure means:
+The `/health` endpoint and the `status` MCP prompt run a suite of checks. Each check and what a failure means:
 
 | Check | What failure means | How to fix |
 |---|---|---|
@@ -220,10 +220,11 @@ The seller agent's MCP endpoint uses Server-Sent Events. Connections must stay o
 **Symptom**: Tools don't appear in Claude Desktop; "Failed to connect to MCP server" shown.
 
 1. Confirm the seller agent is running: `curl http://localhost:8000/health`.
-2. For local stdio config, check the `claude_desktop_config.json` — the `command` must be on your `PATH`.
-3. Open Claude Desktop's MCP log: **Settings > Developer > View Logs**.
-4. Look for lines starting with `[seller-agent]` — they will show the startup error.
-5. Common cause: missing `ANTHROPIC_API_KEY` in the `env` block of the config.
+2. **Custom connector:** the URL must be public HTTPS on the standard port, because Claude connects from Anthropic's cloud. `localhost`, VPN-only hosts and URLs with a port such as `:8000` can't be reached; use the `mcp-remote` bridge for those.
+3. **Local bridge:** the config must run `npx` with `mcp-remote` (Node.js 20.18.1 or newer installed, `npx` on your `PATH`; on Node.js 18 the bridge crashes with `ReferenceError: File is not defined`). A config that runs `uvicorn` or `uvx mcp-remote` cannot work. See the [Claude guide](claude-desktop-setup.md#option-b-local-bridge-claude-desktop-only).
+4. Check the URL ends in `/mcp/` (trailing slash). For a host other than `localhost`, use HTTPS, or add `--allow-http` on a trusted private network.
+5. Open Claude Desktop's MCP logs and look for `seller-agent`: `mcp.log` covers connections, and `mcp-server-seller-agent.log` holds the bridge's output. On macOS they're in `~/Library/Logs/Claude/` (`tail -n 20 -f ~/Library/Logs/Claude/mcp*.log`); on Windows in `%LOCALAPPDATA%\Claude\logs` (some versions use `%APPDATA%\Claude\logs`).
+6. Tools listed but admin calls fail with an authentication error: the operator key is missing or wrong. Check `AUTH_HEADER` is `Bearer <key>` and the key was minted with `ad-seller create-operator-key` against the same storage as the server. If `AUTH_HEADER` is missing from `env`, the bridge still connects and lists tools, but sends the literal text `${AUTH_HEADER}` instead of the key: `mcp-server-seller-agent.log` shows `Environment variable 'AUTH_HEADER' not found`.
 
 ---
 
