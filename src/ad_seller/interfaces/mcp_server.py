@@ -848,7 +848,12 @@ async def troubleshoot_deal(deal_id: str, ssp_name: str) -> str:
 
 @mcp.tool()
 async def migrate_deal(old_deal_id: str, reason: str = "", max_cpm: float = 0) -> str:
-    """Replace an existing deal with a new one. Creates lineage tracking."""
+    """Replace an existing deal with a new one. Creates lineage tracking.
+
+    The replacement keeps the agreed price, or is re-priced at the public
+    tier when the agreed price is below the product floor. ``max_cpm`` is
+    only a cap: a price above it is rejected, never used as the price.
+    """
     from types import SimpleNamespace
 
     from ..services import deal_service
@@ -865,7 +870,10 @@ async def migrate_deal(old_deal_id: str, reason: str = "", max_cpm: float = 0) -
         reason=reason or None,
         buyer_identity=None,
     )
-    return await _service_json(deal_service.migrate_deal(old_deal_id, request))
+    catalog = await _static_catalog()
+    return await _service_json(
+        deal_service.migrate_deal(old_deal_id, request, catalog, _public_context())
+    )
 
 
 @mcp.tool()

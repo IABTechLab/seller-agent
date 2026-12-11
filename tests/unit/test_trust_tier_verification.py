@@ -439,8 +439,10 @@ class TestCounterEndpointCeiling:
         ctx = counter.await_args.kwargs["buyer_context"]
         assert ctx.effective_tier == AccessTier.PUBLIC
 
-    async def test_registered_agent_claiming_advertiser_capped_at_seat(self, client, mock_storage):
-        """agent_url present -> registry ceiling (SEAT) caps the claim."""
+    async def test_keyless_registered_agent_claiming_advertiser_is_floored(
+        self, client, mock_storage
+    ):
+        """agent_url without a key proves nothing -> PUBLIC, still verified and recorded."""
         counter = AsyncMock(return_value={"ok": True})
         service = _service(mock_storage, FakeRegistryClient(registered=True))
         with (
@@ -463,11 +465,12 @@ class TestCounterEndpointCeiling:
 
         assert resp.status_code == 200
         ctx = counter.await_args.kwargs["buyer_context"]
-        assert ctx.effective_tier == AccessTier.SEAT
+        assert ctx.effective_tier == AccessTier.PUBLIC
         # Verification outcome persisted as the auditable primitive.
         records = _trust_records(mock_storage)
         assert len(records) == 1
         assert VerifiedTrust.model_validate(records[0]["verified_trust"]).verified
+        assert records[0]["effective_ceiling"] == "public"
 
     async def test_api_key_identity_is_not_floored(self, client, mock_storage):
         """EP-4.5 verified principal: seller-issued key identity survives."""
@@ -601,7 +604,9 @@ class TestQuoteEndpointCeiling:
         assert quote["buyer_tier"] == "public"
         assert quote["pricing"]["tier_discount_pct"] == 0.0
 
-    async def test_registered_agent_claiming_advertiser_capped_at_seat(self, client, mock_storage):
+    async def test_keyless_registered_agent_claiming_advertiser_is_floored(
+        self, client, mock_storage
+    ):
         catalog_patch, storage_patch = self._patches(mock_storage)
         service = _service(mock_storage, FakeRegistryClient(registered=True))
         with (
@@ -628,8 +633,8 @@ class TestQuoteEndpointCeiling:
 
         assert resp.status_code == 200, resp.text
         quote = resp.json()["quote"]
-        assert quote["buyer_tier"] == "seat"
-        assert quote["pricing"]["tier_discount_pct"] == 5.0
+        assert quote["buyer_tier"] == "public"
+        assert quote["pricing"]["tier_discount_pct"] == 0.0
 
     async def test_unknown_agent_floors_to_public(self, client, mock_storage):
         catalog_patch, storage_patch = self._patches(mock_storage)
@@ -722,7 +727,7 @@ class TestQuoteEndpointCeiling:
         assert verdict.agent_id == "ext-1"
         assert record["agent_url"] == BUYER_URL
         assert record["claimed_tier"] == "advertiser"
-        assert record["effective_ceiling"] == "seat"
+        assert record["effective_ceiling"] == "public"
         assert record["endpoint"] == "POST /api/v1/quotes"
 
 

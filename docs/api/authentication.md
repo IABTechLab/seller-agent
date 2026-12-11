@@ -168,6 +168,8 @@ When a buyer agent provides its `agent_url`, the seller looks up the agent in it
 
 The effective tier is the **minimum** of the API key tier and the agent trust tier. A `preferred` agent with a `seat`-level API key gets `seat` access. A `public` API key with an `approved` agent gets `public` access.
 
+The registry can only lower a keyed caller's tier. Naming an agent's URL doesn't prove the caller is that agent, so a request **without an API key** is priced at `public` whatever the named agent's trust status. The agent is still looked up: a `blocked` agent still gets 403, and the verification is recorded with the `public` ceiling that was applied.
+
 ### Managing Trust
 
 Registry mutations require an operator credential:

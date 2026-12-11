@@ -77,6 +77,17 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- Deal export, push and migration now read every stored deal's price
+  (#135). Curated deals (stored as flat `total_cpm`) were exported at 0
+  in the TTD, Amazon, Xandr and DV360 formats, pushed to buyers as a $0
+  deal, and migrated into a replacement with no price. The DV360 export
+  also read only template prices and truncated them to whole units
+  (`28.26` → `"28"`), and exported quote-booked deals at 0; `fixedCpm` now
+  carries the fraction in `nanos`. Migrating a quote-booked deal now
+  carries its product, impressions, flight dates and currency, which it
+  dropped before (the flight was reset to today + 30 days). Request
+  overrides (`price` on push, `max_cpm` and the term fields on migrate)
+  still take precedence.
 - The default `DEFAULT_LLM_MODEL` is now `anthropic/claude-sonnet-5-5`.
   The previous default, `anthropic/claude-sonnet-4-5-20250929`, was
   retired on the Anthropic API on 2026-11-30, so every LLM-backed flow on
