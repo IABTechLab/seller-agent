@@ -72,6 +72,20 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- **Seller chat books real, stored deals.** `DealRequestFlow` (CLI `deal`
+  and `chat`, REST `/sessions`, AgentCore `chat`) minted its own deal ID
+  that was never stored (`GET /api/v1/deals/{id}` returned
+  `deal_not_found`), priced from a hardcoded table, and ignored the
+  requested volume and dates. It now resolves a real catalog product,
+  prices through `quote_service.get_pricing`, and books through
+  `quote_service.create_quote` and `deal_service.book_deal`, the same path
+  as `POST /api/v1/quotes` and `POST /api/v1/deals`. Volumes or dates that
+  can't be read safely are asked for instead of guessed, linear TV is
+  refused (it needs daypart, CPP and GRP terms), and a booking held for
+  seller approval is reported as held, with its quote and approval ids.
+  `POST /sessions` now sets the buyer tier with `_verified_buyer_context`,
+  so identity given only in the request body can browse but not book.
+  CLI `chat` takes `--agency`, `--advertiser` and `--seat`.
 - CSV/S3 inventory now keeps the `inventory_type` declared in the row
   instead of guessing it from the name, ad formats or sizes. Rows that
   declare `ctv` were being served as `display`, and `linear`,
