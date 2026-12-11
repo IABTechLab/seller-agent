@@ -35,11 +35,16 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 ### Changed
 
 - `POST /api/v1/deals/bulk` and the MCP `bulk_deal_operations` tool cancel a
-  deal only for an operator key (or local stdio MCP). A buyer's or keyless
+  deal only for an operator key (or an in-process MCP call). A buyer's or keyless
   caller's `cancel` operation now fails and leaves the deal unchanged, with
   an error pointing to `POST /api/v1/deals/{deal_id}/cancel`. Previously any
   caller could cancel any deal this way. Create and update operations are
   unchanged.
+- SSP approval resumes now claim an attempt atomically. `GET /approvals/{id}` responses include
+  `resume_token`, an attempt identifier that is not a resume credential.
+- Custom `StorageBackend` implementations must implement `compare_and_set` before
+  supporting SSP approval resumes. The default raises `NotImplementedError`.
+
 - Index Exchange SSP connector rewritten against the real `/v3/deals` API
   (create, get, list, update, clone, troubleshoot, seat-ID to DSP
   resolution). Seat IDs that resolve to several DSPs pause for operator
@@ -86,6 +91,14 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- The default `DEFAULT_LLM_MODEL` is now `anthropic/claude-sonnet-5-5`.
+  The previous default, `anthropic/claude-sonnet-4-5-20250929`, was
+  retired on the Anthropic API on 2026-11-30, so every LLM-backed flow on
+  a fresh install failed with `404 not_found_error`. Deployments that set
+  `DEFAULT_LLM_MODEL` explicitly are unaffected. Sonnet 5.5 rejects
+  `temperature`, so `build_llm` omits `LLM_TEMPERATURE` for it, as it
+  already does for the Opus 4.7+ manager default. The Bedrock examples
+  are unchanged: Bedrock still serves Sonnet 4.5.
 - CSV/S3 inventory now keeps the `inventory_type` declared in the row
   instead of guessing it from the name, ad formats or sizes. Rows that
   declare `ctv` were being served as `display`, and `linear`,
