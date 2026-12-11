@@ -72,6 +72,25 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- **MCP `create_package` packages are visible to buyers.** They were
+  stored as `DRAFT` with no placements, so `list_packages` and the media
+  kit never showed them. They are now created `ACTIVE`, as
+  `POST /packages` does, with placements from the new `product_ids` or
+  from every catalog product of `inventory_type`, and saved through
+  `MediaKitService.create_package`. Invalid terms (empty name, a price of
+  0 or less, a floor above the base price) or no matching products are
+  rejected and nothing is stored. REST and MCP now share
+  `catalog_service.resolve_product_ids`.
+- **MCP `set_approval_gates` takes effect without a restart.** It only
+  wrote `.env`, so the cached settings kept the old gates. It now updates
+  the running settings first and then saves `.env` best-effort; the reply
+  says which values will survive a restart, and warns when `.env` can't be
+  written or an environment variable overrides it. The change reaches
+  only the process that handled the call, so with several workers the
+  others keep the old gates until a restart. Unknown flow names are
+  rejected (the known names are `APPROVAL_FLOWS`, returned by
+  `list_configurable_flows`), `timeout_hours` now takes effect and must
+  be at least 1, and spaces in `required_flows` are trimmed.
 - CSV/S3 inventory now keeps the `inventory_type` declared in the row
   instead of guessing it from the name, ad formats or sizes. Rows that
   declare `ctv` were being served as `display`, and `linear`,
