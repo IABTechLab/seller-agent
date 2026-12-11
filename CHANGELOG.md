@@ -26,6 +26,11 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Changed
 
+- SSP approval resumes now claim an attempt atomically. `GET /approvals/{id}` responses include
+  `resume_token`, an attempt identifier that is not a resume credential.
+- Custom `StorageBackend` implementations must implement `compare_and_set` before
+  supporting SSP approval resumes. The default raises `NotImplementedError`.
+
 - Index Exchange SSP connector rewritten against the real `/v3/deals` API
   (create, get, list, update, clone, troubleshoot, seat-ID to DSP
   resolution). Seat IDs that resolve to several DSPs pause for operator
@@ -99,6 +104,14 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   dropped before (the flight was reset to today + 30 days). Request
   overrides (`price` on push, `max_cpm` and the term fields on migrate)
   still take precedence.
+- The default `DEFAULT_LLM_MODEL` is now `anthropic/claude-sonnet-5-5`.
+  The previous default, `anthropic/claude-sonnet-4-5-20250929`, was
+  retired on the Anthropic API on 2026-11-30, so every LLM-backed flow on
+  a fresh install failed with `404 not_found_error`. Deployments that set
+  `DEFAULT_LLM_MODEL` explicitly are unaffected. Sonnet 5.5 rejects
+  `temperature`, so `build_llm` omits `LLM_TEMPERATURE` for it, as it
+  already does for the Opus 4.7+ manager default. The Bedrock examples
+  are unchanged: Bedrock still serves Sonnet 4.5.
 - CSV/S3 inventory now keeps the `inventory_type` declared in the row
   instead of guessing it from the name, ad formats or sizes. Rows that
   declare `ctv` were being served as `display`, and `linear`,
