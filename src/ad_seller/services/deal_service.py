@@ -445,8 +445,17 @@ async def book_deal(request: Any) -> dict[str, Any]:
         # The snapshot fields land on the persisted record so
         # `honor_audience_plan_snapshot()` can read them at fulfillment time.
         await storage.set_deal(deal_id, deal_data)
-    except Exception:
-        await _claim_quote(storage, request.quote_id, quote, as_read)
+    except BaseException:
+        try:
+            await _claim_quote(storage, request.quote_id, quote, as_read)
+            await storage.delete(f"deal:{deal_id}")
+        except Exception as undo_error:
+            logger.warning(
+                "Could not undo the claim on quote %s for deal %s (%s)",
+                request.quote_id,
+                deal_id,
+                type(undo_error).__name__,
+            )
         raise
     await _emit_deal_created(deal_data, source="quote")
 

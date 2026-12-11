@@ -2,9 +2,11 @@
 
 Booking claims the quote with ``compare_and_set`` before writing the deal,
 and the booking route claims its idempotency key with ``set_if_absent``.
-Two SQLite connections on one file stand in for two workers; a delay in
-the negotiation lookup holds every request between reading the quote and
-claiming it, so the race happens on every run.
+Concurrent requests share one SQLite connection, as they do on one worker;
+a delay in the negotiation lookup holds every request between reading the
+quote and claiming it, so the race happens on every run. Atomicity across
+separate connections (workers) is covered by
+``tests/integration/test_atomic_storage.py``.
 """
 
 import asyncio
@@ -46,14 +48,11 @@ QUOTE_ID = "qt-race"
 
 @pytest.fixture
 async def workers(tmp_path):
-    path = f"sqlite:///{tmp_path}/race.db"
-    backends = [SQLiteBackend(path), SQLiteBackend(path)]
-    for backend in backends:
-        await backend.connect()
-    await backends[0].set_quote(QUOTE_ID, _make_available_quote(quote_id=QUOTE_ID))
-    yield backends
-    for backend in backends:
-        await backend.disconnect()
+    backend = SQLiteBackend(f"sqlite:///{tmp_path}/race.db")
+    await backend.connect()
+    await backend.set_quote(QUOTE_ID, _make_available_quote(quote_id=QUOTE_ID))
+    yield [backend, backend]
+    await backend.disconnect()
 
 
 def _slow_negotiation_lookup():
@@ -128,6 +127,68 @@ class TestBookDealRace:
 
         assert err.value.status_code == 410
         assert await workers[0].get_quote(QUOTE_ID) == booked
+
+
+class TestBookDealInterrupted:
+    @pytest.mark.parametrize("step", ["set_quote", "set_deal"])
+    async def test_cancel_mid_write_releases_the_quote(self, workers, step):
+        request = SimpleNamespace(quote_id=QUOTE_ID, audience_plan=None)
+        before = await workers[0].get_quote(QUOTE_ID)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], step, AsyncMock(side_effect=asyncio.CancelledError())),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await deal_service.book_deal(request)
+
+        assert await workers[0].get_quote(QUOTE_ID) == before
+        assert await _deals_for_quote(workers[0]) == []
+        with _round_robin(workers), _no_bus():
+            retried = await deal_service.book_deal(request)
+        assert [d["deal_id"] for d in await _deals_for_quote(workers[0])] == [retried["deal_id"]]
+
+    async def test_cancel_after_the_deal_row_is_written_removes_it(self, workers):
+        request = SimpleNamespace(quote_id=QUOTE_ID, audience_plan=None)
+        before = await workers[0].get_quote(QUOTE_ID)
+        original_set_deal = workers[0].set_deal
+
+        async def write_then_cancel(deal_id, deal):
+            await original_set_deal(deal_id, deal)
+            raise asyncio.CancelledError()
+
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", write_then_cancel),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await deal_service.book_deal(request)
+
+        assert await workers[0].get_quote(QUOTE_ID) == before
+        assert await _deals_for_quote(workers[0]) == []
+
+    async def test_failed_undo_keeps_the_original_error(self, workers, caplog):
+        request = SimpleNamespace(quote_id=QUOTE_ID, audience_plan=None)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", AsyncMock(side_effect=RuntimeError("disk"))),
+            patch.object(
+                deal_service,
+                "_claim_quote",
+                AsyncMock(side_effect=[True, RuntimeError("locked")]),
+            ),
+            caplog.at_level("WARNING", logger="ad_seller.services.deal_service"),
+            pytest.raises(RuntimeError, match="disk"),
+        ):
+            await deal_service.book_deal(request)
+
+        assert any(
+            "Could not undo the claim on quote qt-race" in r.getMessage()
+            and "RuntimeError" in r.getMessage()
+            for r in caplog.records
+        )
 
 
 class TestBulkCreateRace:
@@ -245,6 +306,57 @@ class TestBookingRouteRace:
         assert not [k for k in await workers[0].keys("idempotency:deal:*") if "k-1" in k]
 
 
+class TestKeyReleaseIsBestEffort:
+    @pytest.mark.parametrize("failing", ["get", "delete"])
+    async def test_release_failure_keeps_the_original_error(self, api, workers, caplog, failing):
+        refused = HTTPException(status_code=409, detail={"error": "quote_already_booked"})
+        original_get = workers[0].get
+
+        async def get(key):
+            if failing == "get" and key.startswith("idempotency:deal:") and release[0]:
+                raise RuntimeError("database is locked")
+            return await original_get(key)
+
+        async def book(_request):
+            release[0] = True
+            raise refused
+
+        release = [False]
+        with (
+            patch.object(workers[0], "get", get),
+            patch.object(
+                workers[0],
+                "delete",
+                AsyncMock(side_effect=RuntimeError("database is locked"))
+                if failing == "delete"
+                else workers[0].delete,
+            ),
+            patch.object(deal_service, "book_deal", book),
+            caplog.at_level("WARNING", logger="ad_seller.interfaces.api.routers.deals"),
+        ):
+            response = await _book(api, "locked-key")
+
+        assert response.status_code == 409
+        assert response.json()["detail"]["error"] == "quote_already_booked"
+        assert any(
+            "Could not release the idempotency claim for quote qt-race" in r.getMessage()
+            and "RuntimeError" in r.getMessage()
+            for r in caplog.records
+        )
+
+    async def test_cancelled_booking_releases_the_key(self, api, workers):
+        with (
+            patch.object(
+                deal_service, "book_deal", AsyncMock(side_effect=asyncio.CancelledError())
+            ),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await _book(api, "cancel-key")
+
+        assert not [k for k in await workers[0].keys("idempotency:deal:*") if "cancel-key" in k]
+        assert (await _book(api, "cancel-key")).status_code == 200
+
+
 class TestUpdateAtomically:
     async def test_concurrent_trust_index_appends_keep_every_record(self, workers):
         from iab_agentic_primitives.registry_client import VerifiedTrust
@@ -275,6 +387,21 @@ class TestUpdateAtomically:
         with pytest.raises(AtomicUpdateConflict):
             await StorageBackend.update_atomically(storage, "k", lambda v: v + [2], attempts=3)
         assert storage.compare_and_set.await_count == 3
+
+    async def test_lost_attempts_back_off(self):
+        storage = MagicMock(spec=StorageBackend)
+        storage.get = AsyncMock(return_value=[1])
+        storage.compare_and_set = AsyncMock(side_effect=[False, False, True])
+        sleep = AsyncMock()
+
+        with (
+            patch("ad_seller.storage.base.asyncio.sleep", sleep),
+            patch("ad_seller.storage.base.random.uniform", lambda low, high: high),
+        ):
+            stored = await StorageBackend.update_atomically(storage, "k", lambda v: v + [2])
+
+        assert stored == [1, 2]
+        assert [c.args[0] for c in sleep.await_args_list] == [0.002, 0.004]
 
     async def test_first_write_creates_with_ttl(self, workers):
         stored = await workers[0].update_atomically("fresh", lambda v: (v or []) + ["a"], ttl=60)

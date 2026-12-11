@@ -284,8 +284,17 @@ async def book_deal(
     try:
         result = await deal_service.book_deal(internal_request)
     except BaseException:
-        if claim is not None and await storage.get(idem_storage_key) == claim:
-            await storage.delete(idem_storage_key)
+        if claim is not None:
+            try:
+                if await storage.get(idem_storage_key) == claim:
+                    await storage.delete(idem_storage_key)
+            except Exception as release_error:
+                logger.warning(
+                    "Could not release the idempotency claim for quote %s (%s); it expires in %ss",
+                    request.quote_id,
+                    type(release_error).__name__,
+                    _IDEMPOTENCY_CLAIM_TTL_SECONDS,
+                )
         raise
 
     try:
