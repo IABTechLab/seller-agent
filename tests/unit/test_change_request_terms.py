@@ -629,3 +629,103 @@ class TestCuratedDealPrice:
     def test_actual_price_wins_over_total_cpm(self):
         assert current_value({**CURATED_DEAL, "actual_price_cpm": 18.0}, "final_cpm") == 18.0
         assert current_value(CURATED_DEAL, "final_cpm") == 16.5
+
+
+class TestApplyRetryAfterPartialWrite:
+    """A retry after the deal was written but the request wasn't marked applied finishes it."""
+
+    PRICING = [{"field": "final_cpm", "new_value": 39.0}]
+
+    async def _approved(self, client, mock_storage, change_type="pricing", diffs=None):
+        import copy
+
+        for name in ("deal", "order", "change_request"):
+            reader = getattr(mock_storage, f"get_{name}")
+            stored = reader.side_effect
+            reader.side_effect = lambda i, read=stored: copy.deepcopy(read(i))
+        order = _seed(mock_storage, QUOTE_DEAL)
+        if change_type == "cancellation":
+            created = await _create(client, order, change_type, reason="advertiser pulled out")
+        else:
+            created = await _create(client, order, change_type, diffs or self.PRICING)
+        cr_id = created.json()["change_request_id"]
+        review = await client.post(
+            f"/api/v1/change-requests/{cr_id}/review", json={"decision": "approve"}
+        )
+        assert review.status_code == 200, review.text
+        return order, cr_id
+
+    async def _apply_crashing_on(self, client, mock_storage, writer, cr_id):
+        real = getattr(mock_storage, writer).side_effect
+        getattr(mock_storage, writer).side_effect = RuntimeError("storage went away")
+        with pytest.raises(RuntimeError):
+            await client.post(f"/api/v1/change-requests/{cr_id}/apply")
+        getattr(mock_storage, writer).side_effect = real
+        return await client.post(f"/api/v1/change-requests/{cr_id}/apply")
+
+    async def test_price_change_retry_completes_once(self, client, mock_storage):
+        order, cr_id = await self._approved(client, mock_storage)
+
+        retry = await self._apply_crashing_on(client, mock_storage, "set_order", cr_id)
+
+        assert retry.status_code == 200, retry.text
+        assert retry.json()["deal_changes"] == [
+            {"field": "final_cpm", "old_value": 12.5, "new_value": 39.0}
+        ]
+        deal = mock_storage._store["deal:DEAL-QTE"]
+        assert deal["pricing"]["final_cpm"] == 39.0
+        assert [e["change_request_id"] for e in deal["change_history"]] == [cr_id]
+        assert mock_storage._store[f"change_request:{cr_id}"]["status"] == "applied"
+        assert mock_storage._store[f"order:{order}"]["metadata"]["_changed_final_cpm"] == 39.0
+
+    async def test_cancellation_retry_completes(self, client, mock_storage):
+        _, cr_id = await self._approved(client, mock_storage, "cancellation")
+
+        retry = await self._apply_crashing_on(client, mock_storage, "set_order", cr_id)
+
+        assert retry.status_code == 200, retry.text
+        assert mock_storage._store["deal:DEAL-QTE"]["status"] == "cancelled"
+        assert len(mock_storage._store["deal:DEAL-QTE"]["change_history"]) == 1
+        assert mock_storage._store[f"change_request:{cr_id}"]["status"] == "applied"
+
+    async def test_retry_after_order_written_completes_once(self, client, mock_storage):
+        order, cr_id = await self._approved(client, mock_storage)
+
+        retry = await self._apply_crashing_on(client, mock_storage, "set_change_request", cr_id)
+
+        assert retry.status_code == 200, retry.text
+        assert len(mock_storage._store["deal:DEAL-QTE"]["change_history"]) == 1
+        assert mock_storage._store[f"order:{order}"]["metadata"]["_changed_final_cpm"] == 39.0
+        assert mock_storage._store[f"change_request:{cr_id}"]["status"] == "applied"
+
+    async def test_deal_changed_by_someone_else_is_still_stale(self, client, mock_storage):
+        _, cr_id = await self._approved(client, mock_storage)
+        mock_storage._store["deal:DEAL-QTE"]["pricing"]["final_cpm"] = 20.0
+
+        resp = await client.post(f"/api/v1/change-requests/{cr_id}/apply")
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["error"] == "stale_change"
+        assert mock_storage._store[f"change_request:{cr_id}"]["status"] == "approved"
+
+    async def test_another_requests_history_does_not_count(self, client, mock_storage):
+        _, cr_id = await self._approved(client, mock_storage)
+        deal = mock_storage._store["deal:DEAL-QTE"]
+        deal["pricing"]["final_cpm"] = 20.0
+        deal["change_history"] = [{"change_request_id": "CR-OTHER", "changes": []}]
+
+        resp = await client.post(f"/api/v1/change-requests/{cr_id}/apply")
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["error"] == "stale_change"
+
+    async def test_applied_request_cannot_be_applied_again(self, client, mock_storage):
+        _, cr_id = await self._approved(client, mock_storage)
+        first = await client.post(f"/api/v1/change-requests/{cr_id}/apply")
+
+        again = await client.post(f"/api/v1/change-requests/{cr_id}/apply")
+
+        assert first.status_code == 200
+        assert again.status_code == 409
+        assert again.json()["detail"]["error"] == "not_approved"
+        assert len(mock_storage._store["deal:DEAL-QTE"]["change_history"]) == 1

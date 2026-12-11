@@ -164,6 +164,7 @@ Applies an approved change request. Requires an **operator** credential (order m
 - If the deal has stopped trading since the request was approved (cancelled, migrated, expired), the request is refused with HTTP 409 `deal_closed`, nothing changes and the request stays `approved`.
 - If the deal no longer has the values the request was made against (for example, it was partly cancelled after approval), the request is refused with HTTP 409 `stale_change` and nothing changes.
 - Proposed values and diffs are also recorded on the order's metadata, as before.
+- The request is marked `applied` last. If an apply is interrupted after the deal was written, calling apply again finishes the order and the request without changing the deal a second time.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/change-requests/CR-A1B2C3D4E5F6/apply \

@@ -26,6 +26,25 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Changed
 
+- Change requests now check commercial terms against the deal itself:
+  - A field must match its change type: flight dates only on a
+    `flight_dates` change, impressions on `impressions`, price on
+    `pricing`. Any other field gets 422 `field_not_allowed`.
+  - `old_value` is filled from the deal when left out. When given, it
+    must match the deal, or the request gets 409 `stale_change`.
+    Severity is classified against the deal's stored values, not the
+    caller's.
+  - A date change is minor only when every date moves within 3 days.
+  - A deal that has stopped trading (`cancelled`, `deprecated`, `expired`,
+    `completed`, `failed`, or `proposed` past its `expires_at`) gets 409
+    `deal_closed` on create and apply.
+  - Applying an approved change now updates the deal (price, impressions,
+    flight dates, OpenRTB `bidfloor`) and records it in the deal's
+    `change_history`. Previously only the order metadata changed.
+  - Apply refuses with 409 `stale_change` if the deal changed after the
+    request was made.
+  - A retry after an interrupted apply finishes the order and the request
+    without writing the deal twice.
 - Index Exchange SSP connector rewritten against the real `/v3/deals` API
   (create, get, list, update, clone, troubleshoot, seat-ID to DSP
   resolution). Seat IDs that resolve to several DSPs pause for operator

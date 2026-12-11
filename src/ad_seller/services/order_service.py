@@ -525,7 +525,9 @@ async def apply_change_request(cr_id: str) -> dict[str, Any]:
     Commercial diffs (flight dates, impressions, price) are written to the
     deal, provided it still has the values the request was made against; a
     cancellation request cancels the deal. Proposed values are kept on the
-    order's metadata as before.
+    order's metadata as before. The change request is marked applied last,
+    and a retry after the deal was already written finishes the order and
+    request without writing the deal again.
     """
     from ..models.change_request import ChangeRequestStatus, ChangeType
     from ..storage.factory import get_storage
@@ -570,16 +572,25 @@ async def apply_change_request(cr_id: str) -> dict[str, Any]:
             detail={"error": "deal_not_found", "message": f"Deal '{deal_id}' not found."},
         )
     deal = await deal_service.get_deal(deal_id)
-    ensure_deal_open(deal)
-    stale = stale_fields(deal, cr.get("diffs", []))
-    if stale:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "error": "stale_change",
-                "message": f"The deal's {', '.join(stale)} changed after this request was made.",
-            },
-        )
+    written = next(
+        (
+            entry
+            for entry in deal.get("change_history", [])
+            if entry.get("change_request_id") == cr_id
+        ),
+        None,
+    )
+    if written is None:
+        ensure_deal_open(deal)
+        stale = stale_fields(deal, cr.get("diffs", []))
+        if stale:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error": "stale_change",
+                    "message": f"The deal's {', '.join(stale)} changed after this request was made.",
+                },
+            )
 
     # Apply proposed values to order metadata
     proposed = cr.get("proposed_values", {})
@@ -595,18 +606,21 @@ async def apply_change_request(cr_id: str) -> dict[str, Any]:
             order_meta[f"_changed_{field}"] = new_val
 
     now = datetime.utcnow().isoformat() + "Z"
-    applied = apply_diffs(deal, cr.get("diffs", []))
-    if cr.get("change_type") == ChangeType.CANCELLATION.value:
-        deal["status"] = "cancelled"
-        deal["cancelled_at"] = now
-        deal["cancel_reason"] = cr.get("reason") or "Cancelled by change request"
-        applied.append({"field": "status", "old_value": None, "new_value": "cancelled"})
-    if applied:
-        deal.setdefault("change_history", []).append(
-            {"change_request_id": cr_id, "changes": applied, "applied_at": now}
-        )
-        deal["updated_at"] = now
-        await storage.set_deal(deal_id, deal)
+    if written is not None:
+        applied = written.get("changes", [])
+    else:
+        applied = apply_diffs(deal, cr.get("diffs", []))
+        if cr.get("change_type") == ChangeType.CANCELLATION.value:
+            deal["status"] = "cancelled"
+            deal["cancelled_at"] = now
+            deal["cancel_reason"] = cr.get("reason") or "Cancelled by change request"
+            applied.append({"field": "status", "old_value": None, "new_value": "cancelled"})
+        if applied:
+            deal.setdefault("change_history", []).append(
+                {"change_request_id": cr_id, "changes": applied, "applied_at": now}
+            )
+            deal["updated_at"] = now
+            await storage.set_deal(deal_id, deal)
 
     await storage.set_order(order_id, order)
 
