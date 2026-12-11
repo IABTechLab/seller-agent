@@ -170,17 +170,20 @@ MANAGER_LLM_MODEL=llama3
 
 ### Pricing currency
 
-The seller prices in one currency, set by `DEFAULT_CURRENCY`. Products, packages, rate card entries, pricing and quotes are all labelled with it, and booked deals carry it as OpenRTB `bidfloorcur`. Amounts are never converted between currencies:
+The seller prices in one currency, set by `DEFAULT_CURRENCY`. Products, packages, rate card entries, pricing, quotes and negotiation rounds are all labelled with it. Amounts are never converted between currencies:
 
 - A rate card entry in another currency is rejected (HTTP 422 on `PUT /api/v1/rate-card`, an error result from the MCP `update_rate_card` tool). An entry with no `currency` takes the seller currency.
 - A catalog row (CSV `currency` column) in another currency, or with an invalid code, is left out of the catalog and logged as an error.
 - A buyer `target_cpm` on `POST /api/v1/quotes`, or a `buyer_price` on `POST /api/v1/negotiations/messages`, in another currency is rejected with HTTP 400 `unsupported_capability` (`capability: "currency:<code>"`).
-- An invalid `DEFAULT_CURRENCY` (for example `EURO`) stops the seller at startup.
+- A `DEFAULT_CURRENCY` that isn't three letters (for example `EURO`) stops the seller at startup. The code is not checked against the ISO 4217 list, so use a real one.
 
-Deals booked from a quote, a template or a curator are priced and stored in the seller currency, and price text in rationales, counter-offers and errors uses it (`$12.50` for USD, `12.50 GBP` otherwise). A deal's currency is fixed when it is booked:
+Deals booked from a quote, a template or a curator are priced and stored in the seller currency, their OpenRTB `bidfloorcur` is that currency, and price text in rationales, counter-offers and errors uses it (`$12.50` for USD, `12.50 GBP` otherwise). A deal's currency is fixed when it is booked:
 
 - DSP exports (`GET /api/v1/deals/export`, all formats) and the IAB Deals API push label each deal with its own stored currency. Deals stored before deals carried a currency are reported as USD, the only currency they could have been priced in.
-- A migrated deal keeps the old deal's currency when it keeps the old price; a new `max_cpm` is in the seller currency. A push with an explicit `price` is likewise in the seller currency.
+- A migrated deal keeps the old deal's currency when it keeps the old price; a new `max_cpm` is in the seller currency.
+- A push or an SSP distribution of a stored deal uses that deal's currency. With an explicit `price` (push) or `cpm` (SSP), or with no stored deal, it uses the seller currency. Deals created by the activation flow are sent to the SSP in their own currency. The Index Exchange connector has no currency field in its request, so the deal takes the IX account's currency.
+
+The bundled sample catalogs in `data/csv/samples/` are priced in USD. With any other `DEFAULT_CURRENCY` every sample row is left out, so the catalog is empty and the only sign is one error log per row. Use your own catalog, with a `currency` column in the seller currency or left blank.
 
 Changing `DEFAULT_CURRENCY` does not relabel stored records. Re-enter the rate card and re-sync inventory in the new currency; stored rate card entries in the old currency are ignored.
 
