@@ -13,8 +13,9 @@ Compatible with traditional DSPs (TTD, Amazon DSP, DV360) and
 agentic buyer workflows (Deal Library sub-agent).
 """
 
+import re
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Optional
 
 from crewai.flow.flow import Flow, listen, start
@@ -28,6 +29,218 @@ from ..models.flow_state import (
     PricingDecision,
     SellerFlowState,
 )
+
+_DEAL_TYPES = {
+    "PG": DealType.PROGRAMMATIC_GUARANTEED,
+    "PD": DealType.PREFERRED_DEAL,
+    "PA": DealType.PRIVATE_AUCTION,
+}
+
+_DEAL_TYPE_LABELS = {
+    DealType.PROGRAMMATIC_GUARANTEED: "Programmatic Guaranteed (PG)",
+    DealType.PREFERRED_DEAL: "Preferred Deal (PD)",
+    DealType.PRIVATE_AUCTION: "Private Auction (PA)",
+}
+
+# A volume as written: digits with any of "." "," "e" inside, checked
+# strictly by _volume_value so "1,5 million" or "1.000.000" is never guessed.
+_NUMBER = r"(-?)((?<![\d\-/.,:])\d{1,3}(?: \d{3})+(?![\d.,])|\d[\d.,e]*)"
+_MULTIPLIERS = {
+    "k": 1_000,
+    "thousand": 1_000,
+    "m": 1_000_000,
+    "mm": 1_000_000,
+    "million": 1_000_000,
+}
+_PLAIN_INTEGER = re.compile(r"\d+")
+_GROUPED_INTEGER = re.compile(r"\d{1,3}(?:,\d{3})+")
+_SPACE_GROUPED_INTEGER = re.compile(r"\d{1,3}(?: \d{3})+")
+_DECIMAL = re.compile(r"\d+\.\d+")
+
+# Keywords per catalog inventory type, checked in this order.
+_PRODUCT_TYPE_KEYWORDS: list[tuple[str, str]] = [
+    ("linear_tv", r"\blinear\b|\bbroadcast\b"),
+    ("dooh", r"\bdooh\b|out[-\s]of[-\s]home|\bbillboards?\b"),
+    ("ctv", r"\bctv\b|\bstreaming\b|connected tv|\btv\b"),
+    ("video", r"\bvideo\b|\bpre-?roll\b"),
+    ("mobile_app", r"\bmobile\b|\bapp\b"),
+    ("native", r"\bnative\b"),
+    ("display", r"\bdisplay\b|\bbanners?\b"),
+]
+
+# A date someone wrote, in a form other than YYYY-MM-DD.
+_MONTH = (
+    r"(?:january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug"
+    r"|september|sept|sep|october|oct|november|nov|december|dec)"
+)
+_NOT_VOLUME = r"(?![\d,.]|\s*(?:k|m|mm|thousand|million|impressions|imps|impr)\b)"
+_OTHER_DATE = re.compile(
+    r"\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b"
+    r"|\b\d{4}/\d{1,2}/\d{1,2}\b"
+    r"|\b\d{4}-\d{2}\b(?!-\d)"
+    rf"|\b{_MONTH}\b\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\b{_NOT_VOLUME}"
+    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}\b"
+    # "March 2027", "in June", "Q1 2027": a period, not flight dates.
+    rf"|\b{_MONTH}\b\.?,?\s+\d{{4}}\b"
+    rf"|\b(?:in|during|for|throughout|across)\s+{_MONTH}\b(?:\.?,?\s+\d{{4}}\b)?"
+    r"|\bq[1-4]\b"
+)
+
+# Booking a quote issued earlier: the message is just "book quote <id>".
+_BOOK_QUOTE = re.compile(
+    r"^\W*(?:please\s+)?(?:book|confirm)\s+(?:the\s+)?(?:quote\s+)?`?(qt-[0-9a-f]{6,})`?\W*$"
+)
+
+# Inventory chat can't sell: linear TV is bought on daypart, CPP and GRP
+# terms that chat doesn't collect, so a chat quote would be a digital CPM deal.
+_NOT_SOLD_IN_CHAT = {"linear_tv"}
+_LINEAR_REPLY = (
+    "Linear TV deals need daypart, CPP and GRP terms, which this chat can't collect. "
+    "Please request linear inventory through the API (POST /api/v1/quotes with "
+    "media_type linear_tv)."
+)
+
+
+def _inventory_type(product: Any) -> str:
+    inventory_type = getattr(product, "inventory_type", "") or ""
+    return str(getattr(inventory_type, "value", inventory_type)).lower()
+
+
+class RequestParseError(ValueError):
+    """Part of a chat request can't be read safely; the message asks the buyer."""
+
+
+def _volume_value(sign: str, digits: str, multiplier: str) -> int:
+    """The impression count for one written volume, or RequestParseError."""
+    written = f"{sign}{digits}{' ' + multiplier if multiplier else ''}"
+    restate = (
+        f"I couldn't read the volume '{written}'. Please write it as a whole number "
+        "of impressions, like 1500000, 1,500,000 or 1.5 million."
+    )
+    if sign:
+        raise RequestParseError(restate)
+    if _PLAIN_INTEGER.fullmatch(digits):
+        value = float(digits)
+    elif _GROUPED_INTEGER.fullmatch(digits):
+        value = float(digits.replace(",", ""))
+    elif _SPACE_GROUPED_INTEGER.fullmatch(digits) and not multiplier:
+        # "12 500 impressions"; "12 500k" is unclear, so it's asked about.
+        value = float(digits.replace(" ", ""))
+    elif multiplier and _DECIMAL.fullmatch(digits):
+        value = float(digits)
+    else:
+        raise RequestParseError(restate)
+    impressions = value * _MULTIPLIERS.get(multiplier, 1)
+    if impressions < 1 or impressions != int(impressions):
+        raise RequestParseError(restate)
+    return int(impressions)
+
+
+def _parse_request_text(text: str) -> dict[str, Any]:
+    """Pull product type, deal type, volume and flight out of a chat request.
+
+    ``product_type`` is None when the text names no inventory type the
+    catalog uses. Raises RequestParseError for a volume or date it can't
+    read safely, so the buyer is asked instead of a guess being booked.
+    """
+    lower = text.lower()
+    parsed: dict[str, Any] = {"product_type": None, "deal_type": "PD", "impressions": None}
+
+    for product_type, pattern in _PRODUCT_TYPE_KEYWORDS:
+        if re.search(pattern, lower):
+            parsed["product_type"] = product_type
+            break
+
+    # "non-guaranteed" describes a preferred deal, not PG. "PA" alone is too
+    # common in ordinary text (a state, a title) to mean private auction.
+    guaranteed_text = re.sub(r"\bnon[-\s]?guaranteed\b", "", lower)
+    if "guaranteed" in guaranteed_text or re.search(r"\bpg\b", lower):
+        parsed["deal_type"] = "PG"
+    elif "private auction" in lower or re.search(r"\bpa\s+deal\b|\(pa\)", lower):
+        parsed["deal_type"] = "PA"
+
+    volume = re.search(
+        _NUMBER + r"\s*(k|thousand|mm|m|million)?\s*(?:impressions|imps|impr)\b", lower
+    ) or re.search(
+        # A bare "2m" is a volume; "$50k" or "50k budget" is money, not impressions.
+        r"(?<![\d.,$])(?<!\$ )"
+        + _NUMBER
+        + r"\s*(k|thousand|mm|m|million)\b(?!\s*(?:usd|dollars?|budget|spend)\b)",
+        lower,
+    )
+    if volume:
+        parsed["impressions"] = _volume_value(
+            volume.group(1), volume.group(2).rstrip(".,"), volume.group(3) or ""
+        )
+
+    dates = re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", text)
+    if dates:
+        parsed["flight_start"] = dates[0]
+    if len(dates) > 1:
+        parsed["flight_end"] = dates[1]
+    other = _OTHER_DATE.search(re.sub(r"\b\d{4}-\d{2}-\d{2}\b", "", lower))
+    if other:
+        raise RequestParseError(
+            f"I couldn't read the date '{other.group(0)}'. Please give flight dates as "
+            "YYYY-MM-DD, for example 2027-02-01 to 2027-02-28."
+        )
+
+    book_quote = _BOOK_QUOTE.match(lower.strip())
+    if book_quote:
+        parsed["quote_id"] = book_quote.group(1)
+    return parsed
+
+
+def _match_product(products: dict[str, Any], text: str, parsed: dict[str, Any]) -> Any:
+    """The catalog product a chat request means.
+
+    A product named (or whose ID appears) in the text wins; otherwise the
+    first catalog product of the requested inventory type.
+    """
+    lower = text.lower()
+    named = [
+        p
+        for p in products.values()
+        if (p.name and p.name.lower() in lower) or p.product_id.lower() in lower
+    ]
+    if named:
+        return max(named, key=lambda p: len(p.name or ""))
+    for product in products.values():
+        if parsed["product_type"] and _inventory_type(product) == parsed["product_type"]:
+            return product
+    return None
+
+
+def _fail(state: Any, message: str) -> None:
+    """Record a user-facing failure on the flow state."""
+    state.errors.append(message)
+    state.response_text = message
+    state.status = ExecutionStatus.FAILED
+
+
+def _detail_message(exc: Exception) -> str:
+    detail = getattr(exc, "detail", None)
+    if isinstance(detail, dict):
+        return str(detail.get("message") or detail.get("error") or detail)
+    return str(detail or exc)
+
+
+async def _own_quote(state: Any, quote_id: str) -> Optional[dict[str, Any]]:
+    """The stored quote ``quote_id`` if it was issued to this buyer.
+
+    A buyer can only book its own quotes from chat: the quote history
+    records the pricing key each quote was issued under. Records a
+    failure on ``state`` and returns None otherwise.
+    """
+    from ..services import quote_service
+    from ..storage.factory import get_storage
+    from ..storage.quote_history import QuoteHistoryStore
+
+    history = await QuoteHistoryStore(await get_storage()).get_quote(quote_id)
+    if not history or history.get("buyer_id") != state.buyer_context.get_pricing_key():
+        _fail(state, f"Quote `{quote_id}` wasn't issued to you, so it can't be booked here.")
+        return None
+    return await quote_service.get_quote(quote_id)
 
 
 class DealRequestState(SellerFlowState):
@@ -113,141 +326,205 @@ class DealRequestFlow(Flow[DealRequestState]):
 
     @listen(validate_buyer)
     async def parse_deal_requirements(self) -> None:
-        """Parse deal requirements from the request."""
-        if self.state.status == ExecutionStatus.FAILED:
-            return
-
-        if self.state.request_type != "deal_request":
-            return
-
-        self.state.status = ExecutionStatus.EVALUATING
-
-        # Extract deal parameters from request
-        # In production, this would use NLP/LLM to parse
-        request = self.state.request_text.lower()
-
-        # Simple parsing for demo
-        parsed = {
-            "product_type": "display",  # Default
-            "impressions": 1000000,  # Default 1M
-            "deal_type": "preferred_deal",
-        }
-
-        # Detect product type
-        if "ctv" in request or "streaming" in request or "tv" in request:
-            parsed["product_type"] = "ctv"
-        elif "video" in request:
-            parsed["product_type"] = "video"
-        elif "mobile" in request or "app" in request:
-            parsed["product_type"] = "mobile_app"
-        elif "native" in request:
-            parsed["product_type"] = "native"
-
-        # Detect deal type
-        if "guaranteed" in request or "pg" in request:
-            parsed["deal_type"] = "programmatic_guaranteed"
-        elif "private auction" in request or "pa" in request:
-            parsed["deal_type"] = "private_auction"
-
-        self.state.parsed_request.update(parsed)
-
-    @listen(parse_deal_requirements)
-    async def apply_tiered_pricing(self) -> None:
-        """Apply tiered pricing based on buyer identity."""
+        """Parse the request and resolve it to a real catalog product."""
         if self.state.status == ExecutionStatus.FAILED:
             return
 
         if self.state.request_type not in ["deal_request", "inquiry"]:
             return
 
+        if self.state.request_type == "deal_request":
+            self.state.status = ExecutionStatus.EVALUATING
+
+        try:
+            parsed = _parse_request_text(self.state.request_text)
+        except RequestParseError as exc:
+            _fail(self.state, str(exc))
+            return
+
+        if self.state.request_type == "deal_request" and parsed.get("quote_id"):
+            # Booking a quote issued earlier (e.g. once the seller approved it):
+            # the quote already fixes product, price, volume and flight.
+            self.state.parsed_request.update(parsed)
+            return
+
+        from ..services import catalog_service
+
+        catalog = await catalog_service.get_static_product_catalog()
+        products = catalog.get("products", {})
+        product = _match_product(products, self.state.request_text, parsed)
+        if product is not None and _inventory_type(product) in _NOT_SOLD_IN_CHAT:
+            _fail(self.state, _LINEAR_REPLY)
+            return
+        if product is None and parsed["product_type"] in _NOT_SOLD_IN_CHAT:
+            _fail(self.state, _LINEAR_REPLY)
+            return
+        if product is None:
+            types = sorted(
+                {
+                    _inventory_type(p).replace("_", " ")
+                    for p in products.values()
+                    if _inventory_type(p) and _inventory_type(p) not in _NOT_SOLD_IN_CHAT
+                }
+            )
+            wanted = (
+                f"No {parsed['product_type'].replace('_', ' ')} product is available in the catalog."
+                if parsed["product_type"]
+                else "I couldn't tell which inventory you want."
+            )
+            _fail(
+                self.state,
+                f"{wanted} We sell: {', '.join(types)}. "
+                "Name one of these, or a product from the catalog.",
+            )
+            return
+        parsed["product_id"] = product.product_id
+        parsed["product_name"] = product.name
+
+        self.state.parsed_request.update(parsed)
+
+    @listen(parse_deal_requirements)
+    async def apply_tiered_pricing(self) -> None:
+        """Price the matched product with the seller's real pricing engine.
+
+        Same source as REST ``/pricing`` and quotes: the operator rate card
+        or the product's catalog CPM, tier and volume discounts applied.
+        """
+        if self.state.status == ExecutionStatus.FAILED:
+            return
+
+        if self.state.request_type not in ["deal_request", "inquiry"]:
+            return
+
+        if "product_id" not in self.state.parsed_request:
+            return  # booking an existing quote: it is already priced
+
+        from fastapi import HTTPException
+
+        from ..services import catalog_service, quote_service
+
+        product_id = self.state.parsed_request["product_id"]
+        catalog = await catalog_service.get_static_product_catalog()
+        product = catalog["products"][product_id]
         tier = AccessTier(self.state.parsed_request.get("access_tier", "public"))
-        product_type = self.state.parsed_request.get("product_type", "display")
+        try:
+            pricing = await quote_service.get_pricing(
+                product_id,
+                product,
+                self.state.buyer_context,
+                volume=self.state.parsed_request.get("impressions") or 0,
+            )
+        except HTTPException as exc:
+            _fail(self.state, f"Pricing isn't available for {product.name}: {_detail_message(exc)}")
+            return
 
-        # Base prices by product type
-        base_prices = {
-            "display": 12.0,
-            "video": 25.0,
-            "ctv": 35.0,
-            "mobile_app": 18.0,
-            "native": 10.0,
-        }
-
-        base_price = base_prices.get(product_type, 12.0)
-
-        # Apply tier discounts
-        tier_discounts = {
-            AccessTier.PUBLIC: 0.0,
-            AccessTier.SEAT: 0.05,
-            AccessTier.AGENCY: 0.10,
-            AccessTier.ADVERTISER: 0.15,
-        }
-
-        discount = tier_discounts.get(tier, 0.0)
-        final_price = base_price * (1 - discount)
-
-        self.state.pricing_decisions[product_type] = PricingDecision(
-            product_id=product_type,
-            deal_type=DealType(
-                self.state.parsed_request.get("deal_type", "preferred_deal").replace("_", "")
-            ),
+        self.state.pricing_decisions[product_id] = PricingDecision(
+            product_id=product_id,
+            deal_type=_DEAL_TYPES[self.state.parsed_request.get("deal_type", "PD")],
             buyer_tier=tier.value,
-            base_price=base_price,
-            tier_discount=discount,
-            final_price=round(final_price, 2),
-            rationale=f"Base ${base_price} CPM with {discount * 100:.0f}% {tier.value} tier discount",
+            base_price=pricing["base_price"],
+            tier_discount=pricing.get("tier_discount", 0.0),
+            volume_discount=pricing.get("volume_discount", 0.0),
+            final_price=pricing["final_price"],
+            currency=pricing.get("currency", "USD"),
+            rationale=pricing.get("rationale", ""),
         )
 
     @listen(apply_tiered_pricing)
     async def create_deal_for_dsp(self) -> None:
-        """Create a Deal ID for DSP activation."""
+        """Quote and book the deal through the seller's booking services.
+
+        Uses the same ``quote_service.create_quote`` -> ``deal_service.book_deal``
+        path as ``POST /api/v1/quotes`` + ``POST /api/v1/deals``, so the
+        deal is stored, priced by the pricing engine, honours the requested
+        volume and flight, and can be fetched by its Deal ID.
+        """
         if self.state.status == ExecutionStatus.FAILED:
             return
 
         if self.state.request_type != "deal_request":
             return
 
-        product_type = self.state.parsed_request.get("product_type", "display")
-        pricing = self.state.pricing_decisions.get(product_type)
+        from types import SimpleNamespace
 
-        if not pricing:
-            self.state.errors.append("Pricing not available")
+        from fastapi import HTTPException
+
+        from ..services import catalog_service, deal_service, quote_service
+
+        parsed = self.state.parsed_request
+        try:
+            if parsed.get("quote_id"):
+                quote = await _own_quote(self.state, parsed["quote_id"])
+                if quote is None:
+                    return
+            else:
+                catalog = await catalog_service.get_static_product_catalog()
+                quote = await quote_service.create_quote(
+                    SimpleNamespace(
+                        product_id=parsed["product_id"],
+                        deal_type=parsed.get("deal_type", "PD"),
+                        impressions=parsed.get("impressions"),
+                        flight_start=parsed.get("flight_start"),
+                        flight_end=parsed.get("flight_end"),
+                        target_cpm=None,
+                        buyer_identity=None,
+                    ),
+                    self.state.buyer_context,
+                    catalog,
+                )
+            deal = await deal_service.book_deal(
+                SimpleNamespace(
+                    quote_id=quote["quote_id"],
+                    buyer_identity=None,
+                    notes="Booked via seller chat",
+                    audience_plan=None,
+                )
+            )
+        except HTTPException as exc:
+            _fail(self.state, f"The deal couldn't be created: {_detail_message(exc)}")
             return
 
-        # Generate Deal ID
-        seller_prefix = (self.state.seller_organization_id or "SELL")[:4].upper()
-        deal_id = f"{seller_prefix}-{uuid.uuid4().hex[:12].upper()}"
+        if deal.get("status") == "pending_approval" or "deal_id" not in deal:
+            # The seller's approval gate held the booking: no Deal ID yet.
+            parsed["quote_id"] = quote["quote_id"]
+            parsed["approval_id"] = deal.get("approval_id")
+            self.state.response_text = (
+                f"This deal needs seller approval before a Deal ID is issued. "
+                f"Quote `{quote['quote_id']}` is held"
+                + (f" under approval `{deal['approval_id']}`" if deal.get("approval_id") else "")
+                + f". Once it is approved, reply `book quote {quote['quote_id']}` to get the Deal ID."
+            )
+            self.state.status = ExecutionStatus.PENDING_APPROVAL
+            return
 
-        # Determine deal type enum
-        deal_type_str = self.state.parsed_request.get("deal_type", "preferred_deal")
-        deal_type_map = {
-            "programmatic_guaranteed": DealType.PROGRAMMATIC_GUARANTEED,
-            "preferred_deal": DealType.PREFERRED_DEAL,
-            "private_auction": DealType.PRIVATE_AUCTION,
-        }
-        deal_type = deal_type_map.get(deal_type_str, DealType.PREFERRED_DEAL)
-
-        now = datetime.utcnow()
-
-        # Create deal output
+        identity = self.state.buyer_context.identity
         self.state.deal_output = DealOutput(
-            deal_id=deal_id,
-            deal_type=deal_type,
-            proposal_id=f"human-{self.state.flow_id}",
-            product_id=product_type,
-            price=pricing.final_price,
+            deal_id=deal["deal_id"],
+            deal_type=_DEAL_TYPES[deal.get("deal_type", parsed.get("deal_type", "PD"))],
+            proposal_id=f"quote:{quote['quote_id']}",
+            product_id=deal["product"]["product_id"],
+            price=deal["pricing"]["final_cpm"],
             pricing_model=PricingModel.CPM,
-            buyer_organization_id=self.state.buyer_context.identity.agency_id or "human-buyer",
+            currency=deal["pricing"].get("currency") or "USD",
+            guaranteed_impressions=(
+                deal["terms"].get("impressions") if deal["terms"].get("guaranteed") else None
+            ),
+            buyer_organization_id=(
+                identity.agency_id or identity.advertiser_id or identity.seat_id or "buyer"
+            ),
             seller_organization_id=self.state.seller_organization_id or "default-seller",
-            flight_start=now.strftime("%Y-%m-%d"),
-            flight_end=(now + timedelta(days=30)).strftime("%Y-%m-%d"),
+            flight_start=deal["terms"]["flight_start"],
+            flight_end=deal["terms"]["flight_end"],
             activation_type="traditional_dsp",
             dsp_compatible=True,
         )
+        if self.state.deal_output.deal_type == DealType.PRIVATE_AUCTION:
+            self.state.deal_output.floor_price = self.state.deal_output.price
+        parsed.setdefault("product_name", (deal.get("product") or {}).get("name"))
+        self.state.parsed_request["booked_impressions"] = deal["terms"].get("impressions")
+        self.state.parsed_request["quote_id"] = quote["quote_id"]
 
-        if deal_type == DealType.PRIVATE_AUCTION:
-            self.state.deal_output.floor_price = pricing.final_price
-
-        self.state.deals[deal_id] = self.state.deal_output
+        self.state.deals[deal["deal_id"]] = self.state.deal_output
         self.state.status = ExecutionStatus.DEAL_CREATED
 
     @listen(create_deal_for_dsp)
@@ -256,13 +533,19 @@ class DealRequestFlow(Flow[DealRequestState]):
         if self.state.request_type == "deal_request" and self.state.deal_output:
             deal = self.state.deal_output
 
+            parsed = self.state.parsed_request
+            impressions = parsed.get("booked_impressions")
+            volume = f"{impressions:,} impressions" if impressions else "open volume"
+
             self.state.response_text = f"""
-**Deal Created Successfully**
+**Deal Created**
 
 **Deal ID**: `{deal.deal_id}`
-**Deal Type**: {deal.deal_type.value.replace("_", " ").title()}
-**Price**: ${deal.price:.2f} CPM
-**Inventory**: {deal.product_id.replace("_", " ").title()}
+**Deal Type**: {_DEAL_TYPE_LABELS.get(deal.deal_type, deal.deal_type.value)}
+**Product**: {parsed.get("product_name", deal.product_id)} (`{deal.product_id}`)
+**Price**: ${deal.price:.2f} CPM ({deal.currency})
+**Volume**: {volume}
+**Flight**: {deal.flight_start} to {deal.flight_end}
 
 **Activation Instructions**:
 
@@ -282,15 +565,16 @@ class DealRequestFlow(Flow[DealRequestState]):
 
 Need help? Contact your account manager or reply to this message.
 """
-        elif self.state.request_type == "inquiry":
-            product_type = self.state.parsed_request.get("product_type", "display")
-            pricing = self.state.pricing_decisions.get(product_type)
+        elif self.state.request_type == "inquiry" and self.state.status != ExecutionStatus.FAILED:
+            product_id = self.state.parsed_request.get("product_id", "")
+            pricing = self.state.pricing_decisions.get(product_id)
 
             if pricing:
+                product_name = self.state.parsed_request.get("product_name", product_id)
                 self.state.response_text = f"""
 **Pricing Information**
 
-**Product**: {product_type.replace("_", " ").title()} Inventory
+**Product**: {product_name} (`{product_id}`)
 **Your Rate**: ${pricing.final_price:.2f} CPM
 **Pricing Tier**: {pricing.buyer_tier.title()}
 
@@ -302,7 +586,7 @@ Ready to create a deal? Just let me know and I'll generate a Deal ID for you.
                 self.state.response_text = "Please specify what inventory you're interested in."
 
         self.state.completed_at = datetime.utcnow()
-        if self.state.status != ExecutionStatus.FAILED:
+        if self.state.status not in (ExecutionStatus.FAILED, ExecutionStatus.PENDING_APPROVAL):
             self.state.status = ExecutionStatus.COMPLETED
 
     def process_request(
