@@ -3,8 +3,6 @@
 
 """Base storage backend interface."""
 
-import asyncio
-import random
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Optional
 
@@ -84,7 +82,7 @@ class StorageBackend(ABC):
         Raises:
             AtomicUpdateConflict: every attempt lost to a concurrent writer.
         """
-        for attempt in range(attempts):
+        for _ in range(attempts):
             current = await self.get(key)
             new = update(current)
             if current is None:
@@ -92,7 +90,6 @@ class StorageBackend(ABC):
                     return new
             elif await self.compare_and_set(key, current, new):
                 return new
-            await asyncio.sleep(random.uniform(0, 0.002 * (attempt + 1)))
         raise AtomicUpdateConflict(f"Gave up updating '{key}' after {attempts} attempts")
 
     @abstractmethod

@@ -388,21 +388,6 @@ class TestUpdateAtomically:
             await StorageBackend.update_atomically(storage, "k", lambda v: v + [2], attempts=3)
         assert storage.compare_and_set.await_count == 3
 
-    async def test_lost_attempts_back_off(self):
-        storage = MagicMock(spec=StorageBackend)
-        storage.get = AsyncMock(return_value=[1])
-        storage.compare_and_set = AsyncMock(side_effect=[False, False, True])
-        sleep = AsyncMock()
-
-        with (
-            patch("ad_seller.storage.base.asyncio.sleep", sleep),
-            patch("ad_seller.storage.base.random.uniform", lambda low, high: high),
-        ):
-            stored = await StorageBackend.update_atomically(storage, "k", lambda v: v + [2])
-
-        assert stored == [1, 2]
-        assert [c.args[0] for c in sleep.await_args_list] == [0.002, 0.004]
-
     async def test_first_write_creates_with_ttl(self, workers):
         stored = await workers[0].update_atomically("fresh", lambda v: (v or []) + ["a"], ttl=60)
 
