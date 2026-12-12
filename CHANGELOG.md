@@ -77,6 +77,20 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- **An opening proposal accepted outright books at its accepted price.**
+  `POST /proposals` takes an optional `quote_id`. When the seller accepts
+  the proposal on its first evaluation, the accepted price is recorded
+  against that quote, so booking the quote strikes it. Before, an outright
+  accept had no negotiation rounds, so nothing linked it to the quote,
+  and booking struck the quoted price, which could be above the price
+  just accepted, and reported success. A countered proposal now carries
+  the quote into its negotiation, so a later accept is indexed without
+  naming the quote again. The quote is checked before the proposal is
+  evaluated: another buyer's quote, or an unknown one, is refused with
+  404 `quote_not_found`, and a quote for a different product with 400
+  `quote_mismatch`. An accepted price at or above the quoted price is not
+  recorded, so the quote books at its own price. Proposals without
+  `quote_id` behave as before.
 - The default `DEFAULT_LLM_MODEL` is now `anthropic/claude-sonnet-5-5`.
   The previous default, `anthropic/claude-sonnet-4-5-20250929`, was
   retired on the Anthropic API on 2026-11-30, so every LLM-backed flow on
