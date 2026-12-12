@@ -29,6 +29,15 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 
+def _timeout_hours(requested: Optional[int]) -> int:
+    """Hours an approval stays open: the caller's value, else the setting."""
+    if requested is not None:
+        return requested
+    from ..config import get_settings
+
+    return int(getattr(get_settings(), "approval_timeout_hours", 24) or 24)
+
+
 class ApprovalGate:
     """Manages approval requests and responses using the storage backend."""
 
@@ -44,7 +53,7 @@ class ApprovalGate:
         flow_state_snapshot: dict[str, Any],
         proposal_id: str = "",
         deal_id: str = "",
-        timeout_hours: int = 24,
+        timeout_hours: Optional[int] = None,
     ) -> ApprovalRequest:
         """Create a pending approval request.
 
@@ -56,7 +65,8 @@ class ApprovalGate:
             flow_state_snapshot: Serialized flow state for resumption.
             proposal_id: Optional proposal ID.
             deal_id: Optional deal ID.
-            timeout_hours: Hours until approval expires.
+            timeout_hours: Hours until approval expires. Defaults to the
+                ``approval_timeout_hours`` setting (24 unless configured).
 
         Returns:
             The created ApprovalRequest.
@@ -85,7 +95,7 @@ class ApprovalGate:
             proposal_id=proposal_id,
             deal_id=deal_id,
             status=ApprovalStatus.PENDING,
-            expires_at=datetime.utcnow() + timedelta(hours=timeout_hours),
+            expires_at=datetime.utcnow() + timedelta(hours=_timeout_hours(timeout_hours)),
             context=context,
             flow_state_snapshot=flow_state_snapshot,
         )

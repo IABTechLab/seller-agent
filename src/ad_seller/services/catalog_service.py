@@ -637,6 +637,37 @@ async def get_static_product_catalog() -> dict[str, Any]:
     return {**catalog, "products": products}
 
 
+async def resolve_product_ids(
+    product_ids: list[str], catalog_products: dict[str, Any], storage: Any
+) -> tuple[list[Any], list[str]]:
+    """Resolve product ids to ProductDefinitions, catalog-first.
+
+    The catalog (static, CSV, or the synced ad-server catalog stored under
+    ``synced_product:*`` keys, none of which ``storage.get_product`` reads)
+    is checked first, then ``storage.get_product`` for products persisted by
+    the negotiation flow (issue #34: storage-only resolution silently
+    produced packages with empty placements). Shared by REST
+    ``POST /packages`` and MCP ``create_package``.
+
+    Returns ``(resolved, unresolved_ids)`` preserving input order.
+    """
+    from ..models.flow_state import ProductDefinition
+
+    resolved: list[Any] = []
+    unresolved: list[str] = []
+    for pid in product_ids:
+        prod = catalog_products.get(pid)
+        if prod is None:
+            data = await storage.get_product(pid)
+            if data:
+                prod = ProductDefinition(**data)
+        if prod is None:
+            unresolved.append(pid)
+        else:
+            resolved.append(prod)
+    return resolved, unresolved
+
+
 def reset_catalog_cache() -> None:
     """Reset the cached catalog (rebuilt on next read).
 

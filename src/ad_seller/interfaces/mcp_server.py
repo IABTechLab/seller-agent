@@ -511,32 +511,107 @@ async def create_package(
     floor_price: float,
     description: str = "",
     is_featured: bool = False,
+    product_ids: str = "",
 ) -> str:
-    """Create a new curated package in the media kit."""
+    """Create a new curated package in the media kit.
+
+    The package is created active, so buyers see it in list_packages and the
+    media kit straight away (the same as POST /packages). Its placements are
+    the products named in product_ids (comma-separated), or, when product_ids
+    is empty, every catalog product of inventory_type.
+    """
     denied = await _deny_unless_operator()
     if denied:
         return denied
 
+    # The package goes live for buyers at once, so its terms are checked
+    # first: a blank name or an impossible price range is never published.
+    problems = []
+    if not name.strip():
+        problems.append("name must not be empty")
+    if base_price <= 0:
+        problems.append("base_price must be greater than 0")
+    if floor_price <= 0:
+        problems.append("floor_price must be greater than 0")
+    if 0 < base_price < floor_price:
+        problems.append("floor_price must not be above base_price")
+    if problems:
+        return json.dumps({"error": "invalid_package", "problems": problems})
+
     import uuid
 
-    from ..models.media_kit import Package, PackageLayer
+    from ..events.helpers import emit_event
+    from ..events.models import EventType
+    from ..models.media_kit import (
+        Package,
+        PackageLayer,
+        PackagePlacement,
+        PackageStatus,
+        default_ad_formats,
+        default_device_types,
+    )
+    from ..services.catalog_service import resolve_product_ids
+
+    storage = await _get_storage()
+    catalog = (await _static_catalog())["products"]
+    requested = [pid.strip() for pid in product_ids.split(",") if pid.strip()]
+    unresolved: list[str] = []
+    if requested:
+        # Catalog first, then products the negotiation flow persisted (the
+        # same lookup as POST /packages).
+        products, unresolved = await resolve_product_ids(requested, catalog, storage)
+        if not products:
+            return json.dumps({"error": f"None of the product_ids were found: {unresolved}"})
+    else:
+        products = [p for p in catalog.values() if p.inventory_type == inventory_type]
+        if not products:
+            available = sorted({p.inventory_type for p in catalog.values()})
+            return json.dumps(
+                {
+                    "error": (
+                        f"No catalog products have inventory_type '{inventory_type}'. "
+                        f"Available: {available}. Or pass product_ids."
+                    )
+                }
+            )
 
     package = Package(
         package_id=f"pkg-{uuid.uuid4().hex[:8]}",
-        name=name,
+        name=name.strip(),
         description=description,
         layer=PackageLayer.CURATED,
+        status=PackageStatus.ACTIVE,
+        placements=[
+            PackagePlacement(
+                product_id=prod.product_id,
+                product_name=prod.name,
+                ad_formats=default_ad_formats(prod.inventory_type),
+                device_types=default_device_types(prod.inventory_type),
+            )
+            for prod in products
+        ],
         base_price=base_price,
         floor_price=floor_price,
         is_featured=is_featured,
     )
 
-    storage = await _get_storage()
-    await storage.set_package(package.package_id, package.model_dump(mode="json"))
-
-    return json.dumps(
-        {"status": "created", "package_id": package.package_id, "name": name}, indent=2
+    service = await _media_kit_service()
+    created = await service.create_package(package)
+    await emit_event(
+        event_type=EventType.PACKAGE_CREATED,
+        payload={"package_id": created.package_id, "name": created.name, "layer": "curated"},
     )
+
+    result: dict[str, Any] = {
+        "status": "created",
+        "package_id": created.package_id,
+        "name": created.name,
+        "package_status": created.status.value,
+        "product_ids": [p.product_id for p in created.placements],
+    }
+    if unresolved:
+        result["unresolved_product_ids"] = unresolved
+    return json.dumps(result, indent=2)
 
 
 # =============================================================================
@@ -1072,25 +1147,53 @@ async def resume_approval(approval_id: str) -> str:
 async def set_approval_gates(
     enabled: bool, required_flows: str = "", timeout_hours: int = 24
 ) -> str:
-    """Configure approval gates. required_flows is comma-separated:
-    'proposal_decision,deal_registration'"""
+    """Configure approval gates. required_flows is comma-separated gate names
+    from list_configurable_flows' known_flows, e.g. 'proposal_decision'.
+
+    Unknown flow names or a timeout under 1 hour are rejected and nothing is
+    changed. Otherwise the settings apply at once to the server process that
+    handles this call, and are saved to .env where that is possible. The
+    reply says, per setting, whether it was saved and whether it will
+    survive a restart."""
     denied = await _deny_unless_operator()
     if denied:
         return denied
 
-    _update_env("APPROVAL_GATE_ENABLED", str(enabled).lower())
-    if required_flows:
-        _update_env("APPROVAL_REQUIRED_FLOWS", required_flows)
-    _update_env("APPROVAL_TIMEOUT_HOURS", str(timeout_hours))
+    from ..config.settings import APPROVAL_FLOWS
 
+    flows = [f.strip() for f in required_flows.split(",") if f.strip()]
+    unknown = [f for f in flows if f not in APPROVAL_FLOWS]
+    problems = []
+    if unknown:
+        problems.append(
+            f"unknown flow name(s): {', '.join(unknown)}. Known flows: {', '.join(APPROVAL_FLOWS)}"
+        )
+    if timeout_hours < 1:
+        problems.append("timeout_hours must be at least 1")
+    if problems:
+        return json.dumps({"error": "invalid_approval_settings", "problems": problems})
+
+    changes = [
+        _apply_setting("APPROVAL_GATE_ENABLED", "approval_gate_enabled", enabled),
+        _apply_setting("APPROVAL_TIMEOUT_HOURS", "approval_timeout_hours", timeout_hours),
+    ]
+    if flows:
+        changes.append(
+            _apply_setting("APPROVAL_REQUIRED_FLOWS", "approval_required_flows", ",".join(flows))
+        )
+
+    warnings = [c["warning"] for c in changes if c.get("warning")]
     return json.dumps(
         {
             "status": "updated",
             "enabled": enabled,
-            "required_flows": required_flows or "(unchanged)",
+            "required_flows": ",".join(flows) or "(unchanged)",
             "timeout_hours": timeout_hours,
-            "note": "Restart the server for changes to take effect.",
-        }
+            "settings": changes,
+            "note": _APPLIED_NOTE,
+            **({"warnings": warnings} if warnings else {}),
+        },
+        indent=2,
     )
 
 
@@ -1765,6 +1868,7 @@ async def get_buyer_activity(days: int | None = 7, limit: int | None = 50) -> st
 async def list_configurable_flows() -> str:
     """Introspect current automation config: approval gates, guard conditions,
     and event bus subscriptions. Shows what can be customized."""
+    from ..config.settings import APPROVAL_FLOWS
     from ..models.order_state_machine import _build_default_rules
 
     settings = _get_settings()
@@ -1780,6 +1884,7 @@ async def list_configurable_flows() -> str:
         "enabled": settings.approval_gate_enabled,
         "timeout_hours": settings.approval_timeout_hours,
         "required_flows": required_list,
+        "known_flows": APPROVAL_FLOWS,
         "configurable": True,
         "hint": "Use set_approval_gates to enable/disable, change timeout, or "
         "update which flows require human approval.",
@@ -1839,6 +1944,48 @@ async def list_configurable_flows() -> str:
 # =============================================================================
 # .env file helper
 # =============================================================================
+
+
+_APPLIED_NOTE = (
+    "Applied now to the server process that handled this call. Settings live in each "
+    "process's memory: if the server runs several worker processes (the Docker image "
+    "runs 2), the others keep their old values until they restart."
+)
+
+
+def _apply_setting(env_key: str, attr: str, value: Any) -> dict[str, Any]:
+    """Apply an operator setting to the running server, then try to persist it.
+
+    ``get_settings()`` is a process-wide ``lru_cache`` singleton and the
+    flows read it at call time, so updating that object makes the change
+    live immediately; that happens first, so a read-only filesystem (the
+    Docker image runs as a non-root user in a root-owned ``/app``) can't
+    stop the change. Writing ``.env`` is best effort. A value set in the
+    process environment (as Compose's ``env_file`` does) overrides ``.env``
+    on restart, so the reply says the change won't survive one.
+    """
+    import os
+
+    text = str(value).lower() if isinstance(value, bool) else str(value)
+    setattr(_get_settings(), attr, value)
+    result: dict[str, Any] = {"setting": env_key, "value": text, "applied": True}
+    try:
+        _update_env(env_key, text)
+        result["saved_to_env_file"] = True
+    except OSError as exc:
+        result["saved_to_env_file"] = False
+        result["warning"] = (
+            f"{env_key} applies now but could not be saved to .env ({exc.strerror or exc}); "
+            "it reverts on restart. Set it in the deployment's environment to keep it."
+        )
+        return result
+    if env_key in os.environ and os.environ[env_key] != text:
+        result["warning"] = (
+            f"{env_key} applies now and was saved to .env, but the process environment sets "
+            f"it to '{os.environ[env_key]}', which wins on restart. Change it in the "
+            "deployment's environment (e.g. Compose env_file) to keep it."
+        )
+    return result
 
 
 def _update_env(key: str, value: str) -> None:

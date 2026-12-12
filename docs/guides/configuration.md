@@ -204,7 +204,7 @@ MANAGER_LLM_MODEL=llama3
 |----------|------|---------|-------------|
 | `APPROVAL_GATE_ENABLED` | `bool` | `false` | Enable approval gates |
 | `APPROVAL_TIMEOUT_HOURS` | `int` | `24` | Hours before a pending approval expires |
-| `APPROVAL_REQUIRED_FLOWS` | `str` | `""` | Comma-separated gate names requiring approval (e.g., `"proposal_decision,deal_registration"`) |
+| `APPROVAL_REQUIRED_FLOWS` | `str` | `""` | Comma-separated gate names requiring approval. Known: `proposal_decision` (see `APPROVAL_FLOWS` in `config/settings.py`; `set_approval_gates` rejects other names) |
 
 ## Session Configuration
 
