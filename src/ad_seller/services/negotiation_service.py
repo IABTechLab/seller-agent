@@ -165,6 +165,92 @@ async def _verify_quote_binding(storage: Any, quote_id: str, buyer_context: Any)
         raise HTTPException(status_code=404, detail=_quote_not_found_detail(quote_id))
 
 
+async def _check_proposal_quote(
+    storage: Any, quote_id: str, request: Any, buyer_context: Any
+) -> None:
+    """Check that a proposal may name ``quote_id`` before it is evaluated.
+
+    The caller must own the quote (``_verify_quote_binding``). The quote must
+    also be for the proposal's product: an accepted proposal rewrites the
+    booked price of the quote it names, so a price agreed for one product
+    must never land on a quote for another. Only a live quote is
+    compared; one that has already been booked or has expired can no longer
+    be booked, so there is nothing for the price to land on.
+    """
+    await _verify_quote_binding(storage, quote_id, buyer_context)
+
+    quote = await storage.get_quote(quote_id)
+    if not isinstance(quote, dict):
+        return
+    quoted_product = (quote.get("product") or {}).get("product_id")
+    if quoted_product and quoted_product != request.product_id:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "quote_mismatch",
+                "message": (
+                    f"Quote '{quote_id}' is for product '{quoted_product}', "
+                    f"not '{request.product_id}'."
+                ),
+            },
+        )
+
+
+async def _record_accepted_proposal(
+    storage: Any,
+    proposal_id: str,
+    quote_id: str,
+    request: Any,
+    buyer_context: Any,
+    product: Any,
+) -> None:
+    """Store an outright-accepted proposal as an accepted negotiation.
+
+    A proposal the seller accepts on its first evaluation has no negotiation
+    rounds, so nothing used to record the accepted price against the quote.
+    Booking that quote then struck the quoted price, which can be above the
+    price the seller had just accepted. Storing a one-round accepted
+    negotiation through ``_persist_negotiation`` writes the
+    ``negotiation_by_quote`` index, which ``deal_service.book_deal`` reads.
+
+    Nothing is recorded when the accepted price is not below the quoted one:
+    the quote already books at its own price, and a buyer's number must
+    never raise what the quote strikes.
+    """
+    from ..models.negotiation import NegotiationAction, NegotiationRound
+    from .catalog_service import serialize_product
+    from .rate_card_service import resolve_negotiation_anchor
+
+    quote = await storage.get_quote(quote_id)
+    quoted_cpm = ((quote or {}).get("pricing") or {}).get("final_cpm")
+    if isinstance(quoted_cpm, (int, float)) and request.price >= quoted_cpm:
+        return
+
+    base_price, floor_price = await resolve_negotiation_anchor(serialize_product(product))
+    history = build_negotiation_engine().start_negotiation(
+        proposal_id=proposal_id,
+        product_id=request.product_id,
+        buyer_context=buyer_context,
+        base_price=base_price,
+        floor_price=floor_price,
+    )
+    history.quote_id = quote_id
+    rationale = f"Proposal accepted at ${request.price:.2f} CPM."
+    history.rounds.append(
+        NegotiationRound(
+            round_number=1,
+            buyer_price=request.price,
+            seller_price=request.price,
+            action=NegotiationAction.ACCEPT,
+            rationale=rationale,
+            buyer_rationale=rationale,
+        )
+    )
+    history.status = "accepted"
+    history.completed_at = datetime.utcnow()
+    await _persist_negotiation(storage, proposal_id, history.model_dump(mode="json"))
+
+
 async def submit_proposal(
     request: Any, buyer_context: Any, catalog: dict[str, Any]
 ) -> dict[str, Any]:
@@ -180,6 +266,15 @@ async def submit_proposal(
     PR #29 / buyer-booking-workflow hardening, ported to the service layer).
     """
     from ..flows import ProposalHandlingFlow
+    from ..storage.factory import get_storage
+
+    # A named quote is checked before anything is evaluated or stored, so a
+    # proposal naming a quote the caller may not bind has no side effects.
+    quote_id = getattr(request, "quote_id", None)
+    if not isinstance(quote_id, str) or not quote_id.strip():
+        quote_id = None
+    if quote_id:
+        await _check_proposal_quote(await get_storage(), quote_id, request, buyer_context)
 
     # Process proposal
     proposal_id = f"prop-{uuid.uuid4().hex[:8]}"
@@ -233,6 +328,7 @@ async def submit_proposal(
             "proposal_id": proposal_id,
             "recommendation": result.get("recommendation"),
             "status": result.get("status"),
+            "quote_id": quote_id,
         },
     )
     product = catalog["products"].get(request.product_id)
@@ -246,7 +342,15 @@ async def submit_proposal(
     # round numbering) instead of silently starting over.
     flow_history = result.pop("_negotiation_history", None)
     if flow_history:
+        # A countered proposal carries its quote into the negotiation, so the
+        # buyer's later accept is indexed by it without naming it again.
+        if quote_id and not flow_history.get("quote_id"):
+            flow_history["quote_id"] = quote_id
         await _persist_negotiation(storage, proposal_id, flow_history)
+    elif quote_id and result.get("status") == "accepted" and product is not None:
+        await _record_accepted_proposal(
+            storage, proposal_id, quote_id, request, buyer_context, product
+        )
     quote_history = QuoteHistoryStore(storage)
     verification = await quote_history.verify_pricing(
         buyer_id=buyer_context.get_pricing_key(),

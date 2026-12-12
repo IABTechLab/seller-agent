@@ -78,6 +78,11 @@ class ProposalRequest(BaseModel):
     agency_id: Optional[str] = None
     advertiser_id: Optional[str] = None
     agent_url: Optional[str] = None
+    # The quote this proposal negotiates, if any. When the seller accepts the
+    # proposal outright, the accepted price is recorded against this quote,
+    # so booking the quote strikes the accepted price instead of the quoted
+    # one. Optional: older buyers omit it and get the previous behaviour.
+    quote_id: Optional[str] = None
 
 
 class ProposalErrorDetail(BaseModel):
