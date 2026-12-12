@@ -125,6 +125,23 @@ class PostgresBackend(StorageBackend):
             )
             return result == "UPDATE 1"
 
+    async def set_if_absent(self, key: str, value: Any, ttl: Optional[int] = None) -> bool:
+        self._ensure_pool()
+        assert self._pool is not None
+        now = time.time()
+        async with self._pool.acquire() as conn:
+            result = await conn.execute(
+                "INSERT INTO kv_store (key, value, expires_at) VALUES ($1, $2::text::jsonb, $3) "
+                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "
+                "expires_at = EXCLUDED.expires_at "
+                "WHERE kv_store.expires_at IS NOT NULL AND kv_store.expires_at <= $4",
+                key,
+                json.dumps(value),
+                now + ttl if ttl else None,
+                now,
+            )
+            return bool(result == "INSERT 0 1")
+
     async def delete(self, key: str) -> bool:
         """Delete a key. Returns True if key existed."""
         self._ensure_pool()

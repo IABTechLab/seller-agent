@@ -104,3 +104,84 @@ async def test_postgres_compare_and_set_with_native_json_codec():
     finally:
         await backend.delete(key)
         await backend.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_set_if_absent_has_one_winner_and_replaces_only_expired(atomic_backends):
+    first, second = atomic_backends
+    key = f"idempotency:create-test-{uuid4()}"
+    try:
+        wins = await asyncio.gather(
+            *[(first, second)[i % 2].set_if_absent(key, {"claim": i}, ttl=1) for i in range(10)]
+        )
+        assert sum(wins) == 1
+        stored = await second.get(key)
+        if isinstance(stored, str):
+            stored = json.loads(stored)
+        assert stored == {"claim": wins.index(True)}
+        assert not await first.set_if_absent(key, {"claim": "late"})
+        await asyncio.sleep(1.1)
+        assert await second.set_if_absent(key, {"claim": "after-expiry"})
+        assert not await first.set_if_absent(key, {"claim": "again"})
+    finally:
+        await first.delete(key)
+
+
+@pytest.mark.asyncio
+async def test_update_atomically_keeps_every_concurrent_append(
+    atomic_backends, raw_json_reads_xfail
+):
+    first, second = atomic_backends
+    key = f"verified_trust_index:append-test-{uuid4()}"
+    try:
+        await asyncio.gather(
+            *[
+                (first, second)[i % 2].update_atomically(key, lambda ids, i=i: [*(ids or []), i])
+                for i in range(20)
+            ]
+        )
+        assert sorted(await first.get(key)) == list(range(20))
+    finally:
+        await first.delete(key)
+
+
+@pytest.fixture
+def raw_json_reads_xfail(request):
+    if request.node.callspec.params.get("atomic_backends") in {"postgres", "hybrid"}:
+        request.applymarker(
+            pytest.mark.xfail(
+                reason="PostgresBackend.get returns raw JSON text until #108 registers "
+                "the JSONB codec, so the read value never equals the stored one",
+                strict=True,
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_postgres_update_atomically_with_native_json_codec():
+    if not os.environ.get("TEST_POSTGRES_URL"):
+        pytest.skip("TEST_POSTGRES_URL is not set")
+    from ad_seller.storage.postgres_backend import PostgresBackend
+
+    backends = [
+        PostgresBackend(os.environ["TEST_POSTGRES_URL"], pool_min=1, pool_max=1) for _ in range(2)
+    ]
+    key = f"verified_trust_index:codec-test-{uuid4()}"
+    for backend in backends:
+        await backend.connect()
+        async with backend._pool.acquire() as conn:
+            await conn.set_type_codec(
+                "jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog"
+            )
+    try:
+        await asyncio.gather(
+            *[
+                backends[i % 2].update_atomically(key, lambda ids, i=i: [*(ids or []), i])
+                for i in range(20)
+            ]
+        )
+        assert sorted(await backends[0].get(key)) == list(range(20))
+    finally:
+        await backends[0].delete(key)
+        for backend in backends:
+            await backend.disconnect()

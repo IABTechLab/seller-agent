@@ -67,6 +67,9 @@ class HybridBackend(StorageBackend):
     async def compare_and_set(self, key: str, expected: Any, value: Any) -> bool:
         return await self._backend_for(key).compare_and_set(key, expected, value)
 
+    async def set_if_absent(self, key: str, value: Any, ttl: Optional[int] = None) -> bool:
+        return bool(await self._backend_for(key).set_if_absent(key, value, ttl=ttl))
+
     async def delete(self, key: str) -> bool:
         return await self._backend_for(key).delete(key)
 

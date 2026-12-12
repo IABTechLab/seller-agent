@@ -139,3 +139,11 @@ curl http://localhost:8000/api/v1/quotes/qt-a1b2c3d4e5f6
 1. **available** --- Active, can be booked into a deal
 2. **booked** --- Converted into a deal via `POST /api/v1/deals`
 3. **expired** --- TTL elapsed (24 hours), returns 410 on retrieval
+
+### Booking a quote once
+
+A quote books exactly one deal, even when requests race for it. Booking claims the quote (`available` → `booked`, with the new `deal_id`) by an atomic compare-and-set before the deal is written, so every other concurrent booking of it gets `409 quote_already_booked`. If writing the deal fails, or the request is cancelled, the claim is undone and the quote is `available` again.
+
+`POST /api/v1/deals` also claims its `idempotency_key` before booking. While that booking is in flight, another request with the same key and body gets `409 idempotency_in_progress` with `Retry-After: 1`; retrying after it finishes returns the booked deal. The same key with a different body is `409 idempotency_conflict`. A booking that fails releases the key, and an in-flight claim expires after 60 seconds if its worker dies or the release itself fails.
+
+This holds across workers and replicas when they share Redis (`STORAGE_TYPE=redis`). SQLite is for a single worker: several workers on one SQLite file return `database is locked` errors under load ([#194](https://github.com/IABTechLab/seller-agent/issues/194)). Postgres and hybrid storage can't book until their reads return JSON objects ([#195](https://github.com/IABTechLab/seller-agent/issues/195)).

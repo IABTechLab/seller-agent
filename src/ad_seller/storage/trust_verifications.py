@@ -84,10 +84,12 @@ class TrustVerificationStore:
         try:
             await self._storage.set(f"{STORAGE_PREFIX}{verification_id}", record)
             index_key = f"{INDEX_PREFIX}{_url_hash(agent_url)}"
-            existing_ids = await self._storage.get(index_key) or []
-            if verification_id not in existing_ids:
-                existing_ids.append(verification_id)
-                await self._storage.set(index_key, existing_ids)
+            await self._storage.update_atomically(
+                index_key,
+                lambda ids: (
+                    ids if verification_id in (ids or []) else [*(ids or []), verification_id]
+                ),
+            )
         except Exception as e:
             # EP-0.2 fail-closed pattern: durable JSONL fallback; a fallback
             # failure propagates rather than losing the audit record.

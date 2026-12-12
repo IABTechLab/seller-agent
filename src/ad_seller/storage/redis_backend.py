@@ -111,6 +111,14 @@ class RedisBackend(StorageBackend):
             except WatchError:
                 return False
 
+    async def set_if_absent(self, key: str, value: Any, ttl: Optional[int] = None) -> bool:
+        if not self._client:
+            raise RuntimeError("Storage not connected. Call connect() first.")
+        stored = await self._client.set(
+            self._prefixed_key(key), json.dumps(value), nx=True, ex=ttl or None
+        )
+        return bool(stored)
+
     async def delete(self, key: str) -> bool:
         """Delete a key. Returns True if key existed."""
         if not self._client:
