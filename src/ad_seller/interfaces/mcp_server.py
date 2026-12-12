@@ -159,10 +159,12 @@ async def _deny_unless_operator() -> Optional[str]:
 
     - HTTP transports (Streamable HTTP at /mcp, legacy SSE): the client
       must send an OPERATOR-role API key via ``Authorization: Bearer``
-      or ``X-Api-Key`` (mcp-remote: ``--header "Authorization: Bearer …"``).
-    - stdio transport (``python -m ad_seller.interfaces.mcp_server`` from
-      a local shell): no HTTP request exists; local process access is
-      trusted, same model as the CLI.
+      or ``X-Api-Key`` (mcp-remote: ``--header "Authorization:${AUTH_HEADER}"`` with
+      ``AUTH_HEADER="Bearer …"`` in its env).
+    - In-process / stdio calls (tests, or a host that runs ``mcp`` over
+      stdio): no HTTP request exists; local process access is trusted,
+      same model as the CLI. Note ``python -m
+      ad_seller.interfaces.mcp_server`` serves SSE over HTTP, not stdio.
     """
     try:
         request = mcp.get_context().request_context.request
@@ -1680,7 +1682,7 @@ async def help_prompt() -> list[Message]:
         Message(
             role="user",
             content="List all the things I can do with this seller agent, organized by "
-            "category. Include the slash commands available and a brief "
+            "category. Include the prompts and tools available and a brief "
             "description of each.",
         )
     ]

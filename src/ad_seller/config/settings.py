@@ -57,11 +57,11 @@ class Settings(BaseSettings):
     # LLM Configuration
     # Supported providers: anthropic (default), openai, gemini, bedrock
     # Set DEFAULT_LLM_MODEL to switch provider, e.g.:
-    #   anthropic/claude-sonnet-4-5-20250929  (requires ANTHROPIC_API_KEY)
+    #   anthropic/claude-sonnet-5-5  (requires ANTHROPIC_API_KEY)
     #   openai/gpt-4o                          (requires OPENAI_API_KEY)
     #   gemini/gemini-2.5-flash                (requires GOOGLE_API_KEY)
     #   bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0 (requires AWS creds)
-    default_llm_model: str = "anthropic/claude-sonnet-4-5-20250929"
+    default_llm_model: str = "anthropic/claude-sonnet-5-5"
     manager_llm_model: str = "anthropic/claude-opus-4-8"
     llm_temperature: float = 0.3
     llm_max_tokens: int = 4096
