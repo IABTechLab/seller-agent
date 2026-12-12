@@ -77,6 +77,15 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- Quote bookings (`POST /api/v1/deals`) are now stored as `confirmed` and
+  returned on the wire as `booked` instead of `proposed`, like template
+  and bulk bookings. DSP exports now report them as live (TTD `Active`,
+  DV360 `ACCEPTED`, Xandr `active: true`), and the 30-day lazy expiry no
+  longer lapses them. **Wire status changes on upgrade:** callers
+  filtering `GET /api/v1/deals?status=proposed` no longer receive newly
+  booked quote deals; filter on `booked` instead. Quote bookings stored
+  as `proposed` before the upgrade are unchanged and keep their lazy
+  expiry.
 - The default `DEFAULT_LLM_MODEL` is now `anthropic/claude-sonnet-5-5`.
   The previous default, `anthropic/claude-sonnet-4-5-20250929`, was
   retired on the Anthropic API on 2026-11-30, so every LLM-backed flow on
