@@ -78,6 +78,13 @@ class ProposalRequest(BaseModel):
     agency_id: Optional[str] = None
     advertiser_id: Optional[str] = None
     agent_url: Optional[str] = None
+    # The quote this proposal is the buyer's opening offer on, when the buyer
+    # holds one. A proposal the seller accepts OUTRIGHT never enters the
+    # negotiation-message loop, so this is the only place the quote id can
+    # arrive; it lets the accepted price be indexed by quote so booking that
+    # quote strikes it (negotiation_service.submit_proposal). Binding is
+    # gated on quote ownership exactly like a NegotiationMessage's quote_id.
+    quote_id: Optional[str] = None
 
 
 class ProposalErrorDetail(BaseModel):

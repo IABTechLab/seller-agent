@@ -165,6 +165,67 @@ async def _verify_quote_binding(storage: Any, quote_id: str, buyer_context: Any)
         raise HTTPException(status_code=404, detail=_quote_not_found_detail(quote_id))
 
 
+def _outright_accept_history(
+    proposal_id: str,
+    quote_id: str,
+    product_id: str,
+    buyer_context: Any,
+    agreed_price: float,
+    product: Any,
+    evaluation: Optional[dict[str, Any]],
+) -> dict[str, Any]:
+    """The negotiation record for a proposal the seller accepted outright.
+
+    An outright accept is a one-round negotiation that concluded ``accepted``
+    at the buyer's own opening price, so it is recorded as exactly that: the
+    same ``NegotiationHistory`` shape the counter path persists (opened by
+    the engine so tier, strategy and limits match a countered negotiation),
+    with a single ``accept`` round whose ``seller_price`` is the agreed price.
+    That is the field ``deal_service._resolve_accepted_negotiation`` /
+    ``book_deal`` read, so booking the quote strikes the accepted price with
+    no change on the booking side.
+
+    ``base_price`` anchors at the evaluation's recommended price (rate card
+    or catalog, issue #69) and ``floor_price`` at the product floor, as the
+    flow's own counter path does; both fall back to the agreed price when
+    the evaluation or product is unavailable. Neither drives a price here --
+    the agreed price is the buyer's offer -- they only keep the record
+    well-formed and internally consistent.
+    """
+    from ..models.negotiation import NegotiationAction, NegotiationRound
+
+    recommended = evaluation.get("recommended_price") if evaluation else None
+    base_price = recommended if recommended is not None else agreed_price
+    floor_price = getattr(product, "floor_cpm", None)
+    if floor_price is None:
+        floor_price = agreed_price
+
+    history = build_negotiation_engine().start_negotiation(
+        proposal_id=proposal_id,
+        product_id=product_id,
+        buyer_context=buyer_context,
+        base_price=base_price,
+        floor_price=floor_price,
+    )
+    history.quote_id = quote_id
+    text = f"Seller accepted the buyer's opening proposal at ${agreed_price:.2f} CPM."
+    history.rounds.append(
+        NegotiationRound(
+            round_number=1,
+            buyer_price=agreed_price,
+            seller_price=agreed_price,
+            action=NegotiationAction.ACCEPT,
+            rationale=text,
+            # Same text on both: an accept at the buyer's own price discloses
+            # no seller guardrail.
+            buyer_rationale=text,
+        )
+    )
+    history.status = "accepted"
+    history.completed_at = datetime.utcnow()
+    return history.model_dump(mode="json")
+
+
 async def submit_proposal(
     request: Any, buyer_context: Any, catalog: dict[str, Any]
 ) -> dict[str, Any]:
@@ -178,11 +239,38 @@ async def submit_proposal(
     ``kickoff()`` never stalls the event loop, and a flow failure degrades
     to a structured reject/failed payload instead of a raw 500 (main
     PR #29 / buyer-booking-workflow hardening, ported to the service layer).
+
+    When the request names the ``quote_id`` the proposal is an opening offer
+    on, the quote is bound to whatever negotiation the proposal opens. The
+    case that matters is the seller accepting the opening offer OUTRIGHT:
+    that proposal never enters the negotiation-message loop, so until now
+    only ``proposal:{id}`` (``status: accepted``) was stored -- no
+    negotiation record, no ``negotiation_by_quote`` pointer -- and booking
+    the quote struck the QUOTED price, not the accepted one (a $6.80 quote
+    accepted at $6.00 booked at $6.80; buyer #174 review). An outright accept
+    now persists a one-round accepted ``NegotiationHistory`` through the
+    same ``_persist_negotiation`` write path the counter path uses, so
+    ``deal_service.book_deal`` resolves it unchanged. Binding is gated on
+    quote ownership (``_verify_quote_binding``) BEFORE the proposal is
+    evaluated, so an unowned quote id is refused (404 ``quote_not_found``)
+    with nothing stored, mirroring the message path.
+
+    Precedence: the pointer follows the most recent acceptance that named
+    the quote, same as the counter path. The outright-accept record lives
+    under its own ``prop-`` id, so a later negotiation on the same quote
+    (another proposal, or quote-led) never overwrites it, and a counter on
+    the accepted proposal itself is refused by ``counter_proposal``
+    (``Negotiation is accepted, cannot counter``).
     """
     from ..flows import ProposalHandlingFlow
 
     # Process proposal
     proposal_id = f"prop-{uuid.uuid4().hex[:8]}"
+    quote_id = getattr(request, "quote_id", None)
+    if quote_id:
+        from ..storage.factory import get_storage
+
+        await _verify_quote_binding(await get_storage(), quote_id, buyer_context)
     proposal_data = {
         "product_id": request.product_id,
         "deal_type": request.deal_type,
@@ -243,10 +331,40 @@ async def submit_proposal(
 
     # If the flow opened a NegotiationHistory for its counter, persist it so
     # the buyer's next round continues the SAME negotiation (same id, same
-    # round numbering) instead of silently starting over.
+    # round numbering) instead of silently starting over. A quote named on
+    # the proposal is bound onto it (ownership verified above), so the
+    # eventual accept indexes by quote even if no later message repeats it.
     flow_history = result.pop("_negotiation_history", None)
     if flow_history:
+        if quote_id and not flow_history.get("quote_id"):
+            flow_history["quote_id"] = quote_id
         await _persist_negotiation(storage, proposal_id, flow_history)
+    elif (
+        quote_id
+        and result.get("recommendation") == "accept"
+        and result.get("status") == "accepted"
+        and not result.get("pending_approval")
+    ):
+        # Outright accept of the opening offer: the only accepted outcome
+        # that never passes through the negotiation-message loop, so index
+        # it here or booking the quote strikes the quoted price. Strict on
+        # shape (accept AND accepted AND final): anything else writes
+        # nothing, which fails safe -- the quote books unchanged, exactly as
+        # before. An approval-gated accept is decided later by
+        # approval_service._resume_proposal_flow and is not indexed here.
+        await _persist_negotiation(
+            storage,
+            proposal_id,
+            _outright_accept_history(
+                proposal_id=proposal_id,
+                quote_id=quote_id,
+                product_id=request.product_id,
+                buyer_context=buyer_context,
+                agreed_price=request.price,
+                product=product,
+                evaluation=result.get("evaluation"),
+            ),
+        )
     quote_history = QuoteHistoryStore(storage)
     verification = await quote_history.verify_pricing(
         buyer_id=buyer_context.get_pricing_key(),

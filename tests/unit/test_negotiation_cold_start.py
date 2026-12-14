@@ -100,6 +100,7 @@ def _proposal_request(product_id="ctv-premium-sports", price=25.0):
     request.start_date = "2026-08-01"
     request.end_date = "2026-08-31"
     request.buyer_id = "buyer-1"
+    request.quote_id = None
     return request
 
 

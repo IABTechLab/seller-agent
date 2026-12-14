@@ -957,3 +957,390 @@ class TestAcceptedWithoutPriceFailsLoudly:
 
         assert exc.value.status_code == 500
         assert exc.value.detail["error"] == "negotiation_price_unresolved"
+
+
+# =============================================================================
+# Step 4: an OUTRIGHT-accepted proposal is indexed by its quote too
+# =============================================================================
+#
+# The buyer #174 review finding (Siraj): in every live run the seller accepted
+# the buyer's OPENING proposal outright. That proposal never enters the
+# negotiation-message loop, so the seller stored only ``proposal:{id}``
+# (status accepted) -- no negotiation record, no ``negotiation_by_quote``
+# pointer -- and booking the original quote struck the QUOTED price. A $6.80
+# quote accepted at $6.00 booked at $6.80, reported as success.
+
+
+OUTRIGHT_QUOTED_CPM = 6.80
+OUTRIGHT_AGREED_CPM = 6.00
+
+
+def _accept_flow_mock(evaluation=None):
+    """A ProposalHandlingFlow mock whose seller accepts the opening offer as
+    is: ``recommendation=accept``, ``status=accepted``, no counter_terms and no
+    ``_negotiation_history`` -- the shape the real flow produces on accept."""
+    flow = MagicMock()
+    flow.handle_proposal_async = AsyncMock(
+        return_value={
+            "recommendation": "accept",
+            "status": "accepted",
+            "counter_terms": None,
+            "evaluation": evaluation,
+            "errors": [],
+        }
+    )
+    return flow
+
+
+def _reject_flow_mock():
+    flow = MagicMock()
+    flow.handle_proposal_async = AsyncMock(
+        return_value={"recommendation": "reject", "status": "rejected", "errors": []}
+    )
+    return flow
+
+
+def _proposal_request(price=OUTRIGHT_AGREED_CPM, quote_id=QUOTE_ID, product_id=PRODUCT_ID):
+    """What the buyer's opening ``POST /proposals`` carries, plus the quote id
+    the proposal is an opening offer on."""
+    request = MagicMock()
+    request.product_id = product_id
+    request.deal_type = "preferred_deal"
+    request.price = price
+    request.impressions = 5_000_000
+    request.start_date = "2026-04-01"
+    request.end_date = "2026-04-30"
+    request.buyer_id = "buyer-1"
+    request.quote_id = quote_id
+    return request
+
+
+def _catalog(product_id=PRODUCT_ID):
+    from ad_seller.models.core import DealType, PricingModel
+    from ad_seller.models.flow_state import ProductDefinition
+
+    product = ProductDefinition(
+        product_id=product_id,
+        name="Premium CTV - Sports",
+        inventory_type="ctv",
+        supported_deal_types=[DealType.PREFERRED_DEAL],
+        supported_pricing_models=[PricingModel.CPM],
+        base_cpm=35.0,
+        floor_cpm=20.0,
+        minimum_impressions=100000,
+    )
+    return {"products": {product_id: product}, "inventory_types": ["ctv"]}
+
+
+def _negotiation_keys(mock_storage):
+    return sorted(k for k in mock_storage._store if k.startswith("negotiation"))
+
+
+class TestOutrightAcceptIndexedByQuote:
+    async def test_outright_accept_writes_an_accepted_record_and_the_pointer(self, mock_storage):
+        """The record written is the same NegotiationHistory shape the counter
+        path persists: status accepted, the quote bound, ONE accept round whose
+        seller_price is the agreed price. The proposal record is untouched."""
+        mock_storage._store[f"quote:{QUOTE_ID}"] = _available_quote(final_cpm=OUTRIGHT_QUOTED_CPM)
+
+        with (
+            patch("ad_seller.flows.ProposalHandlingFlow", return_value=_accept_flow_mock()),
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+        ):
+            result = await negotiation_service.submit_proposal(
+                _proposal_request(), _buyer_context(), _catalog()
+            )
+
+        proposal_id = result["proposal_id"]
+        assert result["recommendation"] == "accept"
+        assert result["status"] == "accepted"
+        # Proposal record preserved as-is.
+        proposal = mock_storage._store[f"proposal:{proposal_id}"]
+        assert proposal["status"] == "accepted"
+        assert proposal["price"] == OUTRIGHT_AGREED_CPM
+        # Indexed: the pointer names the key the record is stored under.
+        assert mock_storage._store[f"negotiation_by_quote:{QUOTE_ID}"] == proposal_id
+        record = mock_storage._store[f"negotiation:{proposal_id}"]
+        assert record["status"] == "accepted"
+        assert record["quote_id"] == QUOTE_ID
+        assert record["proposal_id"] == proposal_id
+        assert record["product_id"] == PRODUCT_ID
+        assert record["buyer_tier"] == "advertiser"
+        assert record["completed_at"] is not None
+        assert len(record["rounds"]) == 1
+        assert record["rounds"][0]["action"] == "accept"
+        assert record["rounds"][0]["round_number"] == 1
+        assert record["rounds"][0]["buyer_price"] == OUTRIGHT_AGREED_CPM
+        assert record["rounds"][0]["seller_price"] == OUTRIGHT_AGREED_CPM
+        # The private flow payload never reaches the response.
+        assert "_negotiation_history" not in result
+
+    async def test_resolver_returns_the_agreed_price(self, mock_storage):
+        """``_resolve_accepted_negotiation(quote_id)`` -- the exact read
+        ``book_deal`` performs -- resolves an outright accept."""
+        mock_storage._store[f"quote:{QUOTE_ID}"] = _available_quote(final_cpm=OUTRIGHT_QUOTED_CPM)
+
+        with (
+            patch("ad_seller.flows.ProposalHandlingFlow", return_value=_accept_flow_mock()),
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+        ):
+            await negotiation_service.submit_proposal(
+                _proposal_request(), _buyer_context(), _catalog()
+            )
+            resolved = await deal_service._resolve_accepted_negotiation(mock_storage, QUOTE_ID)
+
+        assert resolved is not None
+        assert resolved["status"] == "accepted"
+        assert resolved["rounds"][-1]["seller_price"] == OUTRIGHT_AGREED_CPM
+
+    async def test_booking_the_original_quote_strikes_the_accepted_price(self, mock_storage):
+        """Siraj's live run, end to end through book_deal (which is unchanged):
+        quoted $6.80, accepted outright at $6.00, book the ORIGINAL quote id
+        -> the deal strikes $6.00."""
+        mock_storage._store[f"quote:{QUOTE_ID}"] = _available_quote(final_cpm=OUTRIGHT_QUOTED_CPM)
+
+        with (
+            patch("ad_seller.flows.ProposalHandlingFlow", return_value=_accept_flow_mock()),
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+        ):
+            await negotiation_service.submit_proposal(
+                _proposal_request(), _buyer_context(), _catalog()
+            )
+            deal = await deal_service.book_deal(_booking_request())
+
+        assert deal["pricing"]["final_cpm"] == OUTRIGHT_AGREED_CPM
+        assert deal["openrtb_params"]["bidfloor"] == OUTRIGHT_AGREED_CPM
+        assert "Negotiated to $6.00 CPM" in deal["pricing"]["rationale"]
+
+    async def test_outright_accept_books_over_the_wire(self, client, mock_storage):
+        """Over HTTP, as the buyer does it: ``POST /proposals`` naming the quote,
+        the seller accepts outright, then ``POST /api/v1/deals`` on the
+        original quote id. No negotiation message is ever sent."""
+        mock_storage._store[f"quote:{QUOTE_ID}"] = _available_quote(final_cpm=OUTRIGHT_QUOTED_CPM)
+
+        with (
+            patch("ad_seller.flows.ProposalHandlingFlow", return_value=_accept_flow_mock()),
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+            patch("ad_seller.events.helpers.emit_event", new_callable=AsyncMock),
+        ):
+            async with client as c:
+                proposed = await c.post(
+                    "/proposals",
+                    json={
+                        "product_id": PRODUCT_ID,
+                        "deal_type": "preferred_deal",
+                        "price": OUTRIGHT_AGREED_CPM,
+                        "impressions": 5_000_000,
+                        "start_date": "2026-04-01",
+                        "end_date": "2026-04-30",
+                        "quote_id": QUOTE_ID,
+                    },
+                )
+                assert proposed.status_code == 200, proposed.text
+                assert proposed.json()["recommendation"] == "accept"
+
+                booked = await c.post(
+                    "/api/v1/deals",
+                    json={
+                        "idempotency_key": "idem-outright-book",
+                        "quote_id": QUOTE_ID,
+                        "buyer_identity": {
+                            "seat_id": "seat-test-1",
+                            "agency_id": "agency-test-1",
+                            "advertiser_id": "adv-test-1",
+                        },
+                    },
+                )
+
+        assert booked.status_code == 200, booked.text
+        pricing = booked.json()["deal"]["pricing"]
+        assert pricing["final_cpm"]["amount_micros"] == round(OUTRIGHT_AGREED_CPM * 1_000_000)
+        assert "Negotiated to $6.00 CPM" in pricing["rationale"]
+
+    async def test_reject_writes_no_negotiation_and_no_pointer(self, mock_storage):
+        """A rejected opening offer leaves no record and no pointer; the quote
+        books at its quoted price."""
+        mock_storage._store[f"quote:{QUOTE_ID}"] = _available_quote(final_cpm=OUTRIGHT_QUOTED_CPM)
+
+        with (
+            patch("ad_seller.flows.ProposalHandlingFlow", return_value=_reject_flow_mock()),
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+        ):
+            result = await negotiation_service.submit_proposal(
+                _proposal_request(price=1.0), _buyer_context(), _catalog()
+            )
+            deal = await deal_service.book_deal(_booking_request())
+
+        assert result["recommendation"] == "reject"
+        assert _negotiation_keys(mock_storage) == []
+        assert deal["pricing"]["final_cpm"] == OUTRIGHT_QUOTED_CPM
+        assert "Negotiated to" not in deal["pricing"]["rationale"]
+
+    async def test_accept_without_a_quote_id_writes_nothing(self, mock_storage):
+        """No quote named on the proposal: nothing to index, behaviour
+        unchanged (the pre-existing wire shape has no quote_id)."""
+        mock_storage._store[f"quote:{QUOTE_ID}"] = _available_quote(final_cpm=OUTRIGHT_QUOTED_CPM)
+
+        with (
+            patch("ad_seller.flows.ProposalHandlingFlow", return_value=_accept_flow_mock()),
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+        ):
+            result = await negotiation_service.submit_proposal(
+                _proposal_request(quote_id=None), _buyer_context(), _catalog()
+            )
+
+        assert result["recommendation"] == "accept"
+        assert _negotiation_keys(mock_storage) == []
+
+    async def test_pending_approval_accept_is_not_indexed(self, mock_storage):
+        """An approval-gated accept is not final: nothing is indexed until a
+        human decides (and that resume path is out of scope here)."""
+        mock_storage._store[f"quote:{QUOTE_ID}"] = _available_quote(final_cpm=OUTRIGHT_QUOTED_CPM)
+        flow = MagicMock()
+        flow.handle_proposal_async = AsyncMock(
+            return_value={
+                "recommendation": "accept",
+                "status": "pending_approval",
+                "pending_approval": True,
+                "flow_id": "flow-1",
+                "errors": [],
+            }
+        )
+        approval = MagicMock()
+        approval.approval_id = "appr-1"
+        gate = MagicMock()
+        gate.request_approval = AsyncMock(return_value=approval)
+
+        with (
+            patch("ad_seller.flows.ProposalHandlingFlow", return_value=flow),
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+            patch("ad_seller.events.approval.ApprovalGate", return_value=gate),
+        ):
+            result = await negotiation_service.submit_proposal(
+                _proposal_request(), _buyer_context(), _catalog()
+            )
+
+        assert result["status"] == "pending_approval"
+        assert _negotiation_keys(mock_storage) == []
+
+    async def test_counter_path_binds_the_quote_but_indexes_only_on_accept(self, mock_storage):
+        """Counter path unchanged: the flow's history is persisted ACTIVE with
+        no pointer. The quote named on the proposal is bound onto it, so the
+        buyer's eventual accept indexes by quote."""
+        mock_storage._store[f"quote:{QUOTE_ID}"] = _available_quote()
+        history = _accepted_negotiation(proposal_id="overwritten", quote_id=None)
+        history["status"] = "active"
+        history["rounds"] = history["rounds"][:1]
+        history["completed_at"] = None
+        flow = MagicMock()
+        flow.handle_proposal_async = AsyncMock(
+            return_value={
+                "recommendation": "counter",
+                "status": "counter_pending",
+                "counter_terms": {"proposed_price": 26.0},
+                "_negotiation_history": history,
+                "errors": [],
+            }
+        )
+
+        with (
+            patch("ad_seller.flows.ProposalHandlingFlow", return_value=flow),
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+            patch("ad_seller.events.helpers.emit_event", new_callable=AsyncMock),
+        ):
+            result = await negotiation_service.submit_proposal(
+                _proposal_request(price=22.0), _buyer_context(), _catalog()
+            )
+            proposal_id = result["proposal_id"]
+            stored = mock_storage._store[f"negotiation:{proposal_id}"]
+            assert stored["status"] == "active"
+            assert stored["quote_id"] == QUOTE_ID
+            assert f"negotiation_by_quote:{QUOTE_ID}" not in mock_storage._store
+
+            status = await negotiation_service.apply_terminal_action(proposal_id, "accept")
+
+        assert status["status"] == "accepted"
+        assert mock_storage._store[f"negotiation_by_quote:{QUOTE_ID}"] == proposal_id
+
+    async def test_countering_an_outright_accepted_proposal_is_refused(self, mock_storage):
+        """The accepted record cannot be reopened and clobbered: a counter on
+        the accepted proposal id is refused, as for any concluded negotiation."""
+        mock_storage._store[f"quote:{QUOTE_ID}"] = _available_quote(final_cpm=OUTRIGHT_QUOTED_CPM)
+
+        with (
+            patch("ad_seller.flows.ProposalHandlingFlow", return_value=_accept_flow_mock()),
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+            patch("ad_seller.events.helpers.emit_event", new_callable=AsyncMock),
+        ):
+            result = await negotiation_service.submit_proposal(
+                _proposal_request(), _buyer_context(), _catalog()
+            )
+            with pytest.raises(HTTPException) as exc:
+                await negotiation_service.counter_proposal(
+                    result["proposal_id"], buyer_price=5.0, buyer_context=_buyer_context()
+                )
+
+        assert exc.value.status_code == 400
+        assert "accepted" in str(exc.value.detail)
+        assert mock_storage._store[f"negotiation:{result['proposal_id']}"]["status"] == "accepted"
+
+    async def test_a_later_counter_negotiation_on_the_same_quote_takes_precedence(
+        self, mock_storage
+    ):
+        """Precedence when both exist: the pointer follows the MOST RECENT
+        acceptance naming the quote (as between any two accepted negotiations
+        today), and the outright-accept record stays intact under its own id."""
+        _seed_negotiable(mock_storage)
+
+        with (
+            patch("ad_seller.flows.ProposalHandlingFlow", return_value=_accept_flow_mock()),
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+            patch("ad_seller.events.helpers.emit_event", new_callable=AsyncMock),
+        ):
+            outright = await negotiation_service.submit_proposal(
+                _proposal_request(price=24.0), _buyer_context(), _catalog()
+            )
+            outright_id = outright["proposal_id"]
+            assert mock_storage._store[f"negotiation_by_quote:{QUOTE_ID}"] == outright_id
+
+            # A later counter-path negotiation on the SAME quote, under the
+            # seeded proposal id, concluding accepted at the seller's counter.
+            await negotiation_service.counter_proposal(
+                PROPOSAL_ID, buyer_price=22.0, buyer_context=_buyer_context(), quote_id=QUOTE_ID
+            )
+            later = await negotiation_service.apply_terminal_action(PROPOSAL_ID, "accept")
+            deal = await deal_service.book_deal(_booking_request())
+
+        later_agreed = later["rounds"][-1]["seller_price"]
+        assert later_agreed != 24.0
+        assert mock_storage._store[f"negotiation_by_quote:{QUOTE_ID}"] == PROPOSAL_ID
+        assert deal["pricing"]["final_cpm"] == later_agreed
+        # The outright-accept record was not clobbered.
+        untouched = mock_storage._store[f"negotiation:{outright_id}"]
+        assert untouched["status"] == "accepted"
+        assert untouched["rounds"][-1]["seller_price"] == 24.0
+
+    async def test_naming_a_foreign_quote_is_refused_before_evaluation(self, mock_storage):
+        """Ownership gate, same as a negotiation message's quote_id: a proposal
+        naming another buyer's quote is 404 quote_not_found and nothing runs
+        or is stored -- otherwise buyer A's accepted price would rewrite buyer
+        B's booking."""
+        mock_storage._store[f"quote:{QUOTE_ID}"] = _available_quote()
+        mock_storage._store[f"quote_history:{QUOTE_ID}"] = _quote_history_record(
+            buyer_id=VICTIM_PRICING_KEY
+        )
+        flow = _accept_flow_mock()
+
+        with (
+            patch("ad_seller.flows.ProposalHandlingFlow", return_value=flow),
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+        ):
+            with pytest.raises(HTTPException) as exc:
+                await negotiation_service.submit_proposal(
+                    _proposal_request(), _api_key_buyer_context(), _catalog()
+                )
+
+        assert exc.value.status_code == 404
+        assert exc.value.detail["error"] == "quote_not_found"
+        flow.handle_proposal_async.assert_not_awaited()
+        assert not [k for k in mock_storage._store if k.startswith(("proposal:", "negotiation"))]

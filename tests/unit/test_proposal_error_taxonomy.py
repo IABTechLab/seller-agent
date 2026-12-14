@@ -370,6 +370,7 @@ class TestFailedNeverEmptyErrors:
         request.start_date = "2026-08-01"
         request.end_date = "2026-08-31"
         request.buyer_id = "buyer-1"
+        request.quote_id = None
         ctx = MagicMock()
         ctx.get_pricing_key = MagicMock(return_value="agency-1")
 
@@ -400,6 +401,7 @@ class TestFailedNeverEmptyErrors:
         request.start_date = "2026-08-01"
         request.end_date = "2026-08-31"
         request.buyer_id = "buyer-1"
+        request.quote_id = None
 
         with patch("ad_seller.flows.ProposalHandlingFlow", return_value=flow):
             result = await negotiation_service.submit_proposal(

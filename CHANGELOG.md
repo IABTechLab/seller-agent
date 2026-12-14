@@ -77,6 +77,14 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- Booking a quote after the seller accepted the buyer's opening proposal
+  outright now strikes the accepted price; previously only counter-offer
+  negotiations were honoured at booking. `POST /proposals` accepts an
+  optional `quote_id` naming the quote the proposal is an opening offer on
+  (ownership-gated like a negotiation message's `quote_id`); an outright
+  accept then writes the same `negotiation_by_quote` index a countered
+  negotiation does, so `book_deal` resolves it unchanged. Without a
+  `quote_id` on the proposal, behaviour is unchanged.
 - The default `DEFAULT_LLM_MODEL` is now `anthropic/claude-sonnet-5-5`.
   The previous default, `anthropic/claude-sonnet-4-5-20250929`, was
   retired on the Anthropic API on 2026-11-30, so every LLM-backed flow on
