@@ -14,6 +14,7 @@ from typing import Optional
 
 from pydantic import BaseModel
 
+from ad_seller.models.currency import format_price, seller_currency
 from ad_seller.storage.base import StorageBackend
 
 
@@ -179,8 +180,8 @@ class QuoteHistoryStore:
                     pricing_verified=True,
                     matched_quote_id=quote["quote_id"],
                     reason=(
-                        f"Proposed CPM ${proposed_cpm:.2f} matches quote "
-                        f"{quote['quote_id']} (${quoted_cpm:.2f}, "
+                        f"Proposed CPM {format_price(proposed_cpm, seller_currency())} matches quote "
+                        f"{quote['quote_id']} ({format_price(quoted_cpm, seller_currency())}, "
                         f"{relative_diff * 100:.1f}% difference)."
                     ),
                 )
@@ -210,7 +211,7 @@ class QuoteHistoryStore:
         return PricingVerificationResult(
             pricing_verified=False,
             reason=(
-                f"Proposed CPM ${proposed_cpm:.2f} is outside tolerance "
+                f"Proposed CPM {format_price(proposed_cpm, seller_currency())} is outside tolerance "
                 f"of all active quotes for this buyer and product."
             ),
         )

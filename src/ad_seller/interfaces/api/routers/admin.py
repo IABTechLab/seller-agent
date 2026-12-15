@@ -349,7 +349,17 @@ async def update_rate_card(
     CPM still applies (issue #69; see ``rate_card_service``). Products
     with no matching entry keep pricing from the catalog, unchanged.
     """
+    from ....models.currency import CurrencyMismatchError
+    from ....services import rate_card_service
     from ....storage.factory import get_storage
+
+    try:
+        rate_card_service.validate_entries(entries)
+    except CurrencyMismatchError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "currency_mismatch", "message": str(exc)},
+        ) from exc
 
     storage = await get_storage()
     now = datetime.utcnow().isoformat() + "Z"

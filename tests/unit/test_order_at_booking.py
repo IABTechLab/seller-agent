@@ -326,6 +326,7 @@ class TestBookingOpensOrder:
 class TestDealStopsTrading:
     async def test_bulk_cancel_cancels_order(self, client, storage):
         deal_id = await _book_quote(client, storage)
+        _as_operator()
 
         await client.post(
             "/api/v1/deals/bulk",
@@ -413,6 +414,7 @@ class TestDealStopsTrading:
 
     async def test_deal_without_order_still_cancels(self, client, storage):
         await storage.set_deal("DEMO-LEGACY", {"deal_id": "DEMO-LEGACY", "status": "confirmed"})
+        _as_operator()
 
         resp = await client.post(
             "/api/v1/deals/bulk",
@@ -652,3 +654,4 @@ class TestWhoSeesTerms:
         assert "terms" not in listed["orders"][0]
         assert "terms" not in created
         assert created["order_id"] == listed["orders"][0]["order_id"]
+

@@ -111,6 +111,37 @@ class PostgresBackend(StorageBackend):
                 expires_at,
             )
 
+    async def compare_and_set(self, key: str, expected: Any, value: Any) -> bool:
+        # Bind serialized values as text so custom JSONB codecs cannot encode them twice.
+        self._ensure_pool()
+        async with self._pool.acquire() as conn:
+            result = await conn.execute(
+                "UPDATE kv_store SET value = $3::text::jsonb WHERE key = $1 "
+                "AND value = $2::text::jsonb AND (expires_at IS NULL OR expires_at > $4)",
+                key,
+                json.dumps(expected),
+                json.dumps(value),
+                time.time(),
+            )
+            return result == "UPDATE 1"
+
+    async def set_if_absent(self, key: str, value: Any, ttl: Optional[int] = None) -> bool:
+        self._ensure_pool()
+        assert self._pool is not None
+        now = time.time()
+        async with self._pool.acquire() as conn:
+            result = await conn.execute(
+                "INSERT INTO kv_store (key, value, expires_at) VALUES ($1, $2::text::jsonb, $3) "
+                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "
+                "expires_at = EXCLUDED.expires_at "
+                "WHERE kv_store.expires_at IS NOT NULL AND kv_store.expires_at <= $4",
+                key,
+                json.dumps(value),
+                now + ttl if ttl else None,
+                now,
+            )
+            return bool(result == "INSERT 0 1")
+
     async def delete(self, key: str) -> bool:
         """Delete a key. Returns True if key existed."""
         self._ensure_pool()
