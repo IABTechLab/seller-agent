@@ -271,7 +271,7 @@ async def _claim_quote(
     return bool(await storage.compare_and_set(f"quote:{quote_id}", as_read, claimed))
 
 
-async def book_deal(request: Any) -> dict[str, Any]:
+async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, Any]:
     """Book a deal from a previously issued quote (``DealBookingRequestModel``).
 
     Validates the quote, generates a Deal ID, and returns confirmed terms.
@@ -415,6 +415,8 @@ async def book_deal(request: Any) -> dict[str, Any]:
     )
 
     deal_data = deal.model_dump(mode="json")
+    if buyer_id:
+        deal_data["buyer_id"] = buyer_id
 
     # Freeze the audience plan onto the deal record + compute per-role match
     # summary (proposal §5.1 Step 2 + wire-format §6.5). Both fields are added
@@ -463,6 +465,14 @@ async def book_deal(request: Any) -> dict[str, Any]:
     await _emit_deal_created(deal_data, source="quote")
 
     return deal_data
+
+
+def _owner_of(buyer_context: Any) -> Optional[str]:
+    """The buyer that owns a deal booked under ``buyer_context``, if it has an identity."""
+    from .deal_lifecycle_service import owner_identity
+
+    owner: Optional[str] = owner_identity(buyer_context.identity)
+    return owner
 
 
 async def get_deal(deal_id: str) -> dict[str, Any]:
@@ -720,6 +730,7 @@ async def create_deal_from_template(
         "flight_start": flight_start,
         "flight_end": flight_end,
         "buyer_tier": buyer_context.effective_tier.value,
+        "buyer_id": _owner_of(buyer_context),
         "notes": request.notes,
         "created_at": now.isoformat() + "Z",
         "activation_instructions": {
@@ -806,11 +817,15 @@ def _build_seller_schain() -> dict[str, Any]:
 # =============================================================================
 
 
-async def bulk_deal_operations(operations: list[Any]) -> list[dict[str, Any]]:
+async def bulk_deal_operations(
+    operations: list[Any], *, cancel_allowed: bool = False
+) -> list[dict[str, Any]]:
     """Process a batch of deal operations (create/update/cancel).
 
     Each operation is processed independently; returns per-operation
-    result dicts (index/action/success/deal_id/error).
+    result dicts (index/action/success/deal_id/error). A cancel succeeds
+    only when ``cancel_allowed`` (the seller's operator); buyers cancel
+    through ``POST /api/v1/deals/{deal_id}/cancel``.
     """
     from ..models.quotes import DealBookingStatus, QuoteStatus
     from ..storage.factory import get_storage
@@ -898,6 +913,20 @@ async def bulk_deal_operations(operations: list[Any]) -> list[dict[str, Any]]:
                 results.append(_result(i, "create", True, deal_id=deal_id))
 
             elif op.action == "cancel":
+                if not cancel_allowed:
+                    results.append(
+                        _result(
+                            i,
+                            "cancel",
+                            False,
+                            deal_id=op.deal_id,
+                            error=(
+                                "Only the seller's operator can cancel deals in bulk; "
+                                "use POST /api/v1/deals/{deal_id}/cancel."
+                            ),
+                        )
+                    )
+                    continue
                 if not op.deal_id:
                     results.append(
                         _result(i, "cancel", False, error="deal_id is required for cancel")
@@ -1742,6 +1771,7 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         or old_terms.get("flight_end")
         or (now + timedelta(days=30)).strftime("%Y-%m-%d"),
         "buyer_seat_ids": request.buyer_seat_ids or old_deal.get("buyer_seat_ids", []),
+        "buyer_id": old_deal.get("buyer_id"),
         # Lineage
         "parent_deal_id": deal_id,
         "migration_reason": request.reason,
