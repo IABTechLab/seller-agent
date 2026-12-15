@@ -787,7 +787,7 @@ def _normalize_deal_type_code(raw: str) -> Optional[str]:
 def _template_deal_openrtb(
     deal_id: str, deal_type: str, price: float, deal_data: dict[str, Any]
 ) -> dict[str, Any]:
-    """``guaranteed`` and OpenRTB deal parameters for a template-booked deal."""
+    """``guaranteed`` and OpenRTB deal parameters for a template-booked or migrated deal."""
     from .deals_api import build_openrtb_deal_params
 
     return {
@@ -797,6 +797,7 @@ def _template_deal_openrtb(
             deal_type,
             price,
             currency=deal_data["currency"],
+            seat_ids=deal_data.get("buyer_seat_ids") or None,
             guaranteed_impressions=deal_data.get("impressions"),
         ),
     }
@@ -1138,19 +1139,12 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
         }
     else:
         # Generic format
-        from .deals_api import with_derived_auction_type
+        from .deals_api import stored_deal_openrtb_params
 
-        deals = [
-            {
-                **d,
-                "openrtb_params": with_derived_auction_type(
-                    d["openrtb_params"], d.get("deal_type")
-                ),
-            }
-            if d.get("openrtb_params")
-            else d
-            for d in all_deals
-        ]
+        deals = []
+        for d in all_deals:
+            params = stored_deal_openrtb_params(d)
+            deals.append({**d, "openrtb_params": params} if params is not None else d)
         return {
             "format": "generic",
             "deals": [{**d, "currency": _stored_deal_currency(d)} for d in deals],
@@ -1821,6 +1815,12 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         "activation_instructions": old_deal.get("activation_instructions"),
         "created_at": now.isoformat() + "Z",
     }
+
+    code = _normalize_deal_type_code(str(new_deal["deal_type"]))
+    if code is not None and new_deal["actual_price_cpm"] is not None:
+        new_deal.update(
+            _template_deal_openrtb(new_deal_id, code, new_deal["actual_price_cpm"], new_deal)
+        )
 
     await storage.set_deal(new_deal_id, new_deal)
 

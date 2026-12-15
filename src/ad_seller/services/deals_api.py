@@ -118,6 +118,29 @@ def build_openrtb_deal_params(
     return params
 
 
+def stored_deal_openrtb_params(deal: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """A stored deal's OpenRTB parameters, derived for flat records stored without them.
+
+    Template and migrated deals booked before their parameters were stored
+    get them from their deal type, price and seats at read time; storage is
+    not rewritten. Deals with an unknown deal type or no price get none.
+    """
+    params = deal.get("openrtb_params")
+    if params:
+        return with_derived_auction_type(params, deal.get("deal_type"))
+    price = deal.get("actual_price_cpm")
+    if price is None or deal_type_code(deal.get("deal_type")) is None:
+        return None
+    return build_openrtb_deal_params(
+        deal["deal_id"],
+        deal["deal_type"],
+        price,
+        currency=deal.get("currency") or "USD",
+        seat_ids=deal.get("buyer_seat_ids") or None,
+        guaranteed_impressions=deal.get("impressions"),
+    )
+
+
 # =============================================================================
 # IAB Deals API v1.0 models
 # =============================================================================
