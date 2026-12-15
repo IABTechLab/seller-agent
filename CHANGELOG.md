@@ -30,6 +30,19 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   `resume_token`, an attempt identifier that is not a resume credential.
 - Custom `StorageBackend` implementations must implement `compare_and_set` before
   supporting SSP approval resumes. The default raises `NotImplementedError`.
+- A quote books exactly one deal, however many requests race for it (#192).
+  Booking claims the quote (`available` → `booked`) with `compare_and_set`
+  before it writes the deal, so every other concurrent booking gets 409
+  `quote_already_booked`; bulk create does the same. If the deal write fails
+  or the request is cancelled, the claim is undone and the quote is
+  `available` again. **New response:** `POST /api/v1/deals` claims its
+  `idempotency_key` before booking, so a concurrent request with the same key
+  and body gets 409 `idempotency_in_progress` with `Retry-After: 1`, and a
+  retry after it finishes returns the deal. Across several workers this needs
+  Redis; SQLite is single-worker (#194), and Postgres reads wait on #195.
+  **Custom storage backends** must now implement `set_if_absent` as well as
+  `compare_and_set`, or booking fails. `StorageBackend.update_atomically`
+  is new and keeps concurrent appends to the trust-verification index.
 
 - Index Exchange SSP connector rewritten against the real `/v3/deals` API
   (create, get, list, update, clone, troubleshoot, seat-ID to DSP

@@ -15,6 +15,7 @@ and handler behavior are otherwise unchanged.
 """
 
 import logging
+import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -232,20 +233,45 @@ async def book_deal(
             prior = await storage.get(legacy_storage_key)
         except Exception:
             prior = None
+    # Claim the key before booking: of any concurrent requests with this
+    # key, across workers, only the claimant books.
+    claim = None
+    if prior is None:
+        claim = {"status": "in_progress", "payload_hash": payload_hash, "claim": uuid.uuid4().hex}
+        if not await storage.set_if_absent(
+            idem_storage_key, claim, ttl=_IDEMPOTENCY_CLAIM_TTL_SECONDS
+        ):
+            claim = None
+            prior = await storage.get(idem_storage_key)
     # Only a real, previously-persisted record counts as a prior booking;
     # this also guards against AsyncMock storages that auto-return truthy
     # sentinels for undefined KV methods.
+    recorded = isinstance(prior, dict) and (
+        prior.get("deal_id") or prior.get("status") == "in_progress"
+    )
+    if recorded and prior.get("payload_hash") != payload_hash:
+        raise HTTPException(
+            status_code=409,
+            detail=cm.idempotency_conflict_detail(
+                f"idempotency_key '{request.idempotency_key}' was already used "
+                "for a different deal booking request."
+            ),
+        )
     if isinstance(prior, dict) and prior.get("deal_id"):
-        if prior.get("payload_hash") != payload_hash:
-            raise HTTPException(
-                status_code=409,
-                detail=cm.idempotency_conflict_detail(
-                    f"idempotency_key '{request.idempotency_key}' was already used "
-                    "for a different deal booking request."
-                ),
-            )
         existing = await deal_service.get_deal(prior["deal_id"])
         return cm.internal_deal_to_response(existing)
+    elif isinstance(prior, dict) and prior.get("status") == "in_progress":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "idempotency_in_progress",
+                "message": (
+                    f"A booking with idempotency_key '{request.idempotency_key}' is "
+                    "still in progress. Retry to get its result."
+                ),
+            },
+            headers={"Retry-After": "1"},
+        )
     elif isinstance(prior, str) and prior:
         # Legacy pre-migration record: plain string deal_id with no stored
         # hash (the shape this endpoint wrote before payload-hash conflict
@@ -255,7 +281,21 @@ async def book_deal(
         existing = await deal_service.get_deal(prior)
         return cm.internal_deal_to_response(existing)
 
-    result = await deal_service.book_deal(internal_request)
+    try:
+        result = await deal_service.book_deal(internal_request)
+    except BaseException:
+        if claim is not None:
+            try:
+                if await storage.get(idem_storage_key) == claim:
+                    await storage.delete(idem_storage_key)
+            except Exception as release_error:
+                logger.warning(
+                    "Could not release the idempotency claim for quote %s (%s); it expires in %ss",
+                    request.quote_id,
+                    type(release_error).__name__,
+                    _IDEMPOTENCY_CLAIM_TTL_SECONDS,
+                )
+        raise
 
     try:
         await storage.set(
@@ -267,6 +307,11 @@ async def book_deal(
         pass
 
     return cm.internal_deal_to_response(result)
+
+
+# How long an in-flight booking holds its idempotency key; a worker that
+# dies mid-booking frees the key for a retry after this.
+_IDEMPOTENCY_CLAIM_TTL_SECONDS = 60
 
 
 @router.post("/agentic-audience/match", tags=["Audience"])
