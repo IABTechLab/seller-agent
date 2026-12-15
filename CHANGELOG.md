@@ -34,6 +34,25 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Changed
 
+- The seller publishes its configured identity in its supply chain, never a
+  placeholder (#180). **Upgrade note:**
+  - `SELLER_DOMAIN` (the selling system's canonical domain, the schain `asi`)
+    and `SELLER_TYPE` (`PUBLISHER`, `INTERMEDIARY` or `BOTH`) are new and
+    optional. An invalid value for either stops the seller at startup.
+  - Without both `SELLER_DOMAIN` and `SELLER_ORGANIZATION_ID`, deals carry no
+    `schain`, `/api/v1/supply-chain` returns an empty `schain`, and a warning is
+    logged at startup.
+  - The chain claims `complete: 1` only for a `PUBLISHER`. A configured seller
+    with no sellers.json and no `SELLER_TYPE` now reports `complete: 0`.
+  - With `SELLERS_JSON_PATH`, the chain has one node for this seller, from its
+    own entry, instead of one node for every seller in the file.
+  - Products and quotes carry `SELLER_ORGANIZATION_ID` as the seller id instead
+    of `seller-premium-pub-001`.
+  - Deals booked before this release stored a placeholder seller
+    (`demo-publisher.example.com`). Their chain is left out of
+    `GET /api/v1/deals/{deal_id}`, deal lists, the generic DSP export and a
+    migrated replacement, so they show no `supply_chain` rather than a false
+    one. Stored records are not rewritten.
 - Change requests now check commercial terms against the deal itself:
   - A field must match its change type: flight dates only on a
     `flight_dates` change, impressions on `impressions`, price on

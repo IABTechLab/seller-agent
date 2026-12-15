@@ -32,6 +32,8 @@ The node's `name` comes from sellers.json or `SELLER_ORGANIZATION_NAME`. While `
 
 Until both `SELLER_DOMAIN` and `SELLER_ORGANIZATION_ID` are set, deals carry no `schain`, the supply-chain response has an empty `schain`, and a warning is logged at startup. A placeholder identity is never published. An invalid `SELLER_DOMAIN` (for example `https://pub.example/`) stops the seller at startup.
 
+Deals booked before the seller identity was configurable stored a placeholder seller (`demo-publisher.example.com`). Their chain is left out wherever the deal is published (`GET /api/v1/deals/{deal_id}`, deal lists, the generic DSP export) and is not carried into a migrated replacement, so they show no `supply_chain`. The stored records are not rewritten.
+
 ## Protocol & API Settings
 
 | Variable | Type | Default | Description |
