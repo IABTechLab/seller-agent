@@ -16,9 +16,7 @@ The catalog surfaces still published it:
 4. ``AuthenticatedPackageView`` carried the package ``floor_price``. It is
    served to any non-public *effective* tier, which on
    ``/media-kit/search`` includes a tier merely claimed in the body.
-5. AgentCore ``create_deal_direct`` stated the floor-derived minimum in its
-   rejection and returned ``floor_cpm`` on the booked deal.
-6. ``POST /discovery`` pricing answers (``DiscoveryInquiryFlow``) returned
+5. ``POST /discovery`` pricing answers (``DiscoveryInquiryFlow``) returned
    every product's floor under the bare key ``floor`` to any tier that sees
    exact prices, including a tier claimed in the body.
 
@@ -31,8 +29,6 @@ only what crosses the wire changes. Deal-level auction bid floors
 """
 
 import json
-import sys
-from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -201,61 +197,7 @@ class TestAuthenticatedPackageViewCarriesNoFloor:
 
 
 # =============================================================================
-# 5. AgentCore create_deal_direct
-# =============================================================================
-
-
-def _agentcore_stub() -> ModuleType:
-    """Stub http_main (the real module needs the AgentCore runtime) holding
-    one product with a known floor."""
-    stub = ModuleType("ad_seller.interfaces.agentcore.http_main")
-    stub._chat = SimpleNamespace(
-        _products={
-            "prod-floor-1": SimpleNamespace(
-                name="Premium CTV", base_cpm=25.0, floor_cpm=FLOOR_CPM, inventory_type="ctv"
-            )
-        }
-    )
-    stub._get_chat = AsyncMock()
-    return stub
-
-
-class TestAgentCoreDirectDealCarriesNoFloor:
-    @pytest.fixture(autouse=True)
-    def _agentcore_runtime(self, monkeypatch):
-        # setitem restores only these keys; patch.dict(sys.modules) would also
-        # evict every module first imported during the test.
-        monkeypatch.setitem(sys.modules, "bedrock_agentcore", MagicMock())
-        monkeypatch.setitem(sys.modules, "bedrock_agentcore.runtime", MagicMock())
-        monkeypatch.setitem(
-            sys.modules, "ad_seller.interfaces.agentcore.http_main", _agentcore_stub()
-        )
-
-    def test_rejection_does_not_state_the_minimum(self):
-        from ad_seller.interfaces.agentcore.crew_tools import CreateDealTool
-
-        result = json.loads(CreateDealTool()._create_deal_direct("prod-floor-1", "PD", 1.0, 0))
-
-        assert result["error"] == "price_below_floor"
-        assert "seller_minimum_cpm" not in result
-        threshold = round(FLOOR_CPM * 0.85, 2)
-        assert f"{threshold:.2f}" not in result["message"]
-        assert f"{FLOOR_CPM:.2f}" not in result["message"]
-
-    def test_booked_deal_has_no_floor_cpm(self):
-        from ad_seller.interfaces.agentcore.crew_tools import CreateDealTool
-
-        result = json.loads(
-            CreateDealTool()._create_deal_direct("prod-floor-1", "PD", 30.0, 100_000)
-        )
-
-        assert result["status"] == "booked"
-        assert result["cpm"] == 30.0
-        _assert_no_floor_fields(result, "AgentCore booked deal")
-
-
-# =============================================================================
-# 6. POST /discovery pricing answers
+# 5. POST /discovery pricing answers
 # =============================================================================
 
 

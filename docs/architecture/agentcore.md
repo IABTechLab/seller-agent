@@ -63,17 +63,15 @@ sequenceDiagram
     
     alt Write operation (deal creation)
         Crew->>Deal: Call create_deal BaseTool
-        Deal->>FastAPI: Try REST with API key
+        Deal->>FastAPI: POST /api/v1/deals/from-template (buyer's API key)
         alt API key valid
             FastAPI->>DB: Create deal
             DB-->>FastAPI: Deal record
             FastAPI-->>Deal: Deal JSON
-        else Fallback (auth mismatch)
-            Deal->>FastAPI: GET /products/{id}
-            FastAPI-->>Deal: Product data
-            Deal->>Deal: Create deal in-process
+        else No key
+            Deal->>Deal: Refuse (api_key_required)
         end
-        Deal-->>Crew: Deal JSON with DEAL-ID
+        Deal-->>Crew: Deal JSON or error
     end
     
     Crew-->>AgentCore: CrewOutput (text + structured data)
@@ -105,7 +103,7 @@ Write operations use a hand-written `CreateDealTool` (BaseTool subclass) instead
 1. The MCP tool description is minimal — the LLM is less confident executing it
 2. The MCP endpoint requires auth headers the SSE adapter doesn't send
 3. The BaseTool has an enriched description with explicit authorization language
-4. The BaseTool includes an in-process fallback that bypasses REST auth
+4. The BaseTool books with the buyer's own API key, from the request's `api_key` field, and refuses without one
 
 ### Tool Filter
 

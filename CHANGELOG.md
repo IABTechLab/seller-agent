@@ -139,6 +139,21 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- AgentCore `/invocations` no longer trusts `buyer_tier`. In chat mode any
+  caller could claim `preferred_agency` or `strategic_advertiser` and get that
+  tier's prices. The tier now comes from a seller API key in the payload's
+  `api_key` field; without one the caller is public, and an invalid key returns
+  `invalid_api_key`. A caller without a key also no longer inherits the tier of
+  an earlier caller.
+- AgentCore crew mode books deals with the caller's `api_key`. It used a key
+  internal to the runtime, so any caller could book at agency prices. Without a
+  key a booking is refused with `api_key_required`; browsing still works. The
+  fallback that returned a deal without saving it is gone.
+  **Upgrade note:** AgentCore clients must send `api_key` to book or to get
+  tier prices. The default in-memory SQLite holds no buyer keys, so booking
+  there needs `--storage postgres`.
+- The AgentCore crew builds its model through `build_llm`, so `temperature` is
+  not sent to models that reject it, such as Claude Sonnet 5.5.
 - Deal export, push and migration now read every stored deal's price
   (#135). Curated deals (stored as flat `total_cpm`) were exported at 0
   in the TTD, Amazon, Xandr and DV360 formats, pushed to buyers as a $0

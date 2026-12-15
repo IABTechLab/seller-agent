@@ -17,6 +17,7 @@ import sys
 from unittest.mock import MagicMock, patch
 
 import httpx
+import pytest
 from crewai.tools import BaseTool
 from pydantic import BaseModel
 
@@ -340,7 +341,7 @@ class TestDiscoverInventoryTool:
 
 class TestCreateDealTool:
     def test_success_with_api_key(self):
-        """REST API path succeeds when INTERNAL_API_KEY is set."""
+        """Books over REST with the caller's key."""
         mock_response = httpx.Response(
             200,
             json={
@@ -353,14 +354,13 @@ class TestCreateDealTool:
             },
             request=httpx.Request("POST", "http://localhost:8001/api/v1/deals/from-template"),
         )
-        tool = CreateDealTool()
-        with patch.dict(os.environ, {"INTERNAL_API_KEY": "test-key-123"}):
-            with patch(
-                "ad_seller.interfaces.agentcore.crew_tools.httpx.post", return_value=mock_response
-            ):
-                result = tool._run(
-                    product_id="prod_001", deal_type="PD", max_cpm=40.0, impressions=1_000_000
-                )
+        tool = CreateDealTool(api_key="test-key-123")
+        with patch(
+            "ad_seller.interfaces.agentcore.crew_tools.httpx.post", return_value=mock_response
+        ):
+            result = tool._run(
+                product_id="prod_001", deal_type="PD", max_cpm=40.0, impressions=1_000_000
+            )
         data = json.loads(result)
         assert data["deal_id"] == "DEAL-2026-001"
 
@@ -377,69 +377,70 @@ class TestCreateDealTool:
             },
             request=httpx.Request("POST", "http://localhost:8001/api/v1/deals/from-template"),
         )
-        tool = CreateDealTool()
-        with patch.dict(os.environ, {"INTERNAL_API_KEY": "test-key-123"}):
-            with patch(
-                "ad_seller.interfaces.agentcore.crew_tools.httpx.post", return_value=mock_response
-            ) as mock_post:
-                tool._run(product_id="prod_001")
+        tool = CreateDealTool(api_key="test-key-123")
+        with patch(
+            "ad_seller.interfaces.agentcore.crew_tools.httpx.post", return_value=mock_response
+        ) as mock_post:
+            tool._run(product_id="prod_001")
         body = mock_post.call_args.kwargs.get("json") or mock_post.call_args[1].get("json")
         assert body["product_id"] == "prod_001"
         assert body["deal_type"] == "PD"
         assert "max_cpm" not in body
         assert "impressions" not in body
 
-    def test_fallback_to_direct_when_no_api_key(self):
-        """Falls back to direct in-process deal creation when no API key."""
-        tool = CreateDealTool()
-        with patch.dict(os.environ, {}, clear=False):
-            # Remove INTERNAL_API_KEY if present
-            os.environ.pop("INTERNAL_API_KEY", None)
-            with patch.object(
-                CreateDealTool,
-                "_create_deal_direct",
-                return_value=json.dumps({"deal_id": "DEAL-DIRECT-001", "status": "booked"}),
-            ) as mock_direct:
-                result = tool._run(product_id="prod_001", deal_type="PD", max_cpm=40.0)
-        mock_direct.assert_called_once_with("prod_001", "PD", 40.0, 0)
-        data = json.loads(result)
-        assert data["deal_id"] == "DEAL-DIRECT-001"
+    def test_books_with_the_callers_key(self):
+        ok = httpx.Response(201, json={"deal_id": "D-1"}, request=httpx.Request("POST", "http://x"))
+        with patch(
+            "ad_seller.interfaces.agentcore.crew_tools.httpx.post", return_value=ok
+        ) as mock_post:
+            CreateDealTool(api_key="buyer-key")._run(product_id="prod_001")
+        assert mock_post.call_args.kwargs["headers"] == {"X-Api-Key": "buyer-key"}
 
-    def test_fallback_to_direct_on_401(self):
-        """Falls back to direct when REST API returns 401."""
-        mock_response = httpx.Response(
-            401,
-            json={"detail": "Invalid API key"},
-            request=httpx.Request("POST", "http://localhost:8001/api/v1/deals/from-template"),
-        )
-        tool = CreateDealTool()
-        with patch.dict(os.environ, {"INTERNAL_API_KEY": "bad-key"}):
-            with patch(
-                "ad_seller.interfaces.agentcore.crew_tools.httpx.post", return_value=mock_response
-            ):
-                with patch.object(
-                    CreateDealTool,
-                    "_create_deal_direct",
-                    return_value=json.dumps({"deal_id": "DEAL-FALLBACK", "status": "booked"}),
-                ) as mock_direct:
-                    result = tool._run(product_id="prod_001", deal_type="PG", impressions=5_000_000)
-        mock_direct.assert_called_once()
-        data = json.loads(result)
-        assert data["deal_id"] == "DEAL-FALLBACK"
+    def test_refuses_without_a_key(self):
+        """No key means no booking, even if an internal key is in the environment."""
+        with (
+            patch.dict(os.environ, {"INTERNAL_API_KEY": "internal"}),
+            patch("ad_seller.interfaces.agentcore.crew_tools.httpx.post") as mock_post,
+        ):
+            result = json.loads(CreateDealTool()._run(product_id="prod_001", max_cpm=40.0))
+        assert result["error"] == "api_key_required"
+        mock_post.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            {
+                "return_value": httpx.Response(
+                    401,
+                    json={"detail": "Invalid API key"},
+                    request=httpx.Request("POST", "http://x"),
+                )
+            },
+            {"side_effect": httpx.ConnectError("refused")},
+        ],
+    )
+    def test_failed_booking_is_not_replaced_by_a_made_up_deal(self, failure):
+        with patch("ad_seller.interfaces.agentcore.crew_tools.httpx.post", **failure):
+            result = CreateDealTool(api_key="buyer-key")._run(product_id="prod_001")
+        assert result.startswith("Error creating deal")
+        assert "deal_id" not in result
+
+    def test_key_is_not_shown_to_the_model_or_logs(self):
+        tool = CreateDealTool(api_key="buyer-key")
+        assert "buyer-key" not in repr(tool) + str(tool.model_dump()) + tool.description
 
     def test_non_401_error_returns_error_message(self):
-        """Non-401 HTTP errors return error message without fallback."""
+        """HTTP errors return an error message."""
         mock_response = httpx.Response(
             422,
             json={"detail": "Validation error"},
             request=httpx.Request("POST", "http://localhost:8001/api/v1/deals/from-template"),
         )
-        tool = CreateDealTool()
-        with patch.dict(os.environ, {"INTERNAL_API_KEY": "test-key"}):
-            with patch(
-                "ad_seller.interfaces.agentcore.crew_tools.httpx.post", return_value=mock_response
-            ):
-                result = tool._run(product_id="prod_001", deal_type="PD", max_cpm=5.0)
+        tool = CreateDealTool(api_key="test-key")
+        with patch(
+            "ad_seller.interfaces.agentcore.crew_tools.httpx.post", return_value=mock_response
+        ):
+            result = tool._run(product_id="prod_001", deal_type="PD", max_cpm=5.0)
         assert "Error creating deal" in result
 
 

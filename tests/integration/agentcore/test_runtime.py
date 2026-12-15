@@ -23,6 +23,7 @@ Environment:
     SELLER_RUNTIME_ARN: Runtime ARN (auto-detected from .bedrock_agentcore.yaml)
     AWS_PROFILE: AWS CLI profile (or --profile pytest arg)
     AWS_REGION: Region (default: us-west-2)
+    SELLER_BUYER_API_KEY: Buyer API key known to the runtime (booking tests skip without it)
 """
 
 import json
@@ -288,13 +289,21 @@ class TestCrewGetProductDetails:
 class TestCrewCreateDeal:
     """Crew mode: create_deal tool."""
 
-    def test_deal_below_floor_rejected(self, runtime_config):
+    @pytest.fixture
+    def buyer_api_key(self):
+        key = os.environ.get("SELLER_BUYER_API_KEY")
+        if not key:
+            pytest.skip("Booking needs SELLER_BUYER_API_KEY")
+        return key
+
+    def test_deal_below_floor_rejected(self, runtime_config, buyer_api_key):
         """Offer below floor price returns pricing mismatch, not 401."""
         result = invoke_runtime(
             runtime_config,
             {
                 "prompt": "negotiate a deal for inv-ctv-apex-sports-nba at $30 CPM for 3M impressions as a Preferred Deal",
                 "routing_mode": "crew",
+                "api_key": buyer_api_key,
             },
         )
         assert result["success"], f"Invoke failed: {result['error']}"
@@ -305,20 +314,23 @@ class TestCrewCreateDeal:
             f"No pricing rejection in response: {result['response'][:300]}"
         )
 
-    def test_deal_above_floor_succeeds(self, runtime_config):
+    def test_deal_above_floor_succeeds(self, runtime_config, buyer_api_key):
         """Offer above floor price creates a deal with Deal ID."""
         result = invoke_runtime(
             runtime_config,
             {
                 "prompt": "create a deal for inv-ctv-apex-sports-nba at $55 CPM for 2M impressions as a Preferred Deal",
                 "routing_mode": "crew",
+                "api_key": buyer_api_key,
             },
         )
         assert result["success"], f"Invoke failed: {result['error']}"
         response = result["response"]
         # Should contain a DEAL ID
-        assert re.search(r"DEAL-[A-Z0-9]+", response), f"No Deal ID in response: {response[:300]}"
-        assert "401" not in response.lower() or "deal-" in response.lower()
+        assert re.search(r"(?:DEAL|DEMO)-[A-Z0-9]+", response), (
+            f"No Deal ID in response: {response[:300]}"
+        )
+        assert "401" not in response.lower() or "demo-" in response.lower()
 
 
 # ---------------------------------------------------------------------------

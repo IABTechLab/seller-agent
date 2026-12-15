@@ -62,6 +62,22 @@ curl -X POST http://localhost:8080/invocations \
   -d '{"prompt": "list products"}'
 ```
 
+### Buyer Identity
+
+Both modes identify the caller by the seller API key in the payload's `api_key` field:
+
+```bash
+curl -X POST http://localhost:8080/invocations \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "what is the price?", "api_key": "<buyer_api_key>"}'
+```
+
+- Without a key the caller is `public`. A `buyer_tier` in the payload is ignored.
+- An invalid, revoked or expired key returns `{"error": "invalid_api_key"}`.
+- Keys are read from the configured storage. The default in-memory SQLite holds no buyer keys, so every caller is `public` and crew mode can't book; use `--storage postgres` and [issue keys](../api/authentication.md) against the same database.
+
+In crew mode, `create_deal` books as the buyer whose `api_key` is in the payload. Without a key, crew mode can browse inventory and public prices, but a booking is refused with `api_key_required`.
+
 ---
 
 ## Architecture
@@ -217,10 +233,7 @@ If the crew describes what it would do but doesn't call tools:
 - Check `CREW_MCP_TOOLS` env var includes the needed tools
 - Review CloudWatch logs for `Bedrock: Successfully validated tool` messages
 
-### Deal Creation Returns 401
+### Deal Creation Returns `api_key_required` or `invalid_api_key`
 
-The internal API key is created at startup. If it's missing:
-
-- Check logs for `Internal API key created for tool auth`
-- The `CreateDealTool` falls back to direct in-process creation (bypasses REST auth)
-- This fallback is expected on AgentCore where storage instances don't persist
+- Send a buyer API key in the payload's `api_key` field (see [Buyer Identity](#buyer-identity))
+- Check that the key was issued against the same database the runtime uses. The default in-memory SQLite holds no buyer keys
