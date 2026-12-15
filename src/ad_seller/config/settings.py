@@ -9,7 +9,7 @@ from functools import lru_cache
 from typing import Optional
 
 from dotenv import find_dotenv
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -282,6 +282,13 @@ class Settings(BaseSettings):
             or os.environ.get("CHROMA_OPENAI_API_KEY")
             or os.environ.get("BEDROCK_AGENTCORE_MEMORY_ID")
         )
+
+    @field_validator("default_currency", mode="before")
+    @classmethod
+    def _validate_default_currency(cls, value: object) -> str:
+        from ..models.currency import normalize_currency_code
+
+        return normalize_currency_code(value)
 
     @model_validator(mode="after")
     def _validate_crew_memory_config(self) -> "Settings":
