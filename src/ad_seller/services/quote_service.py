@@ -129,6 +129,25 @@ async def create_quote(
             },
         )
 
+    # The product decides, not the request's media type: an omitted one
+    # defaults to digital, and MCP callers can't send one. Pricing a linear
+    # product here would issue, and then book, a digital CPM deal for it.
+    from . import catalog_service
+
+    if product.inventory_type in catalog_service.LINEAR_INVENTORY_TYPES:
+        from ..interfaces.api import contract_mappers as cm
+
+        raise HTTPException(
+            status_code=400,
+            detail=cm.unsupported_capability_detail(
+                [{"capability": "linear_tv", "path": "product_id"}],
+                message=(
+                    f"Product '{request.product_id}' is linear TV, which needs daypart, CPP "
+                    "and GRP terms. This seller does not quote linear TV."
+                ),
+            ),
+        )
+
     # Validate minimum impressions
     if request.impressions and request.impressions < product.minimum_impressions:
         raise HTTPException(
@@ -143,8 +162,6 @@ async def create_quote(
     # calculation as POST /products/avails. Also enforces the
     # honest-pricing policy: products with neither base_cpm nor floor_cpm
     # are a 422 here too, never a fabricated price.
-    from . import catalog_service
-
     avails = catalog_service.check_avails(product, requested_impressions=request.impressions)
     # Same requested-volume fallback as check_avails: explicit impressions,
     # else the product's minimum deal size.

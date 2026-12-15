@@ -25,6 +25,10 @@ Quotes are non-binding price offers from the seller. They have a 24-hour TTL and
 - **PD (Preferred Deal)** --- Fixed price, non-guaranteed. Buyer gets first look. Auction type `at=1`.
 - **PA (Private Auction)** --- Floor price, competitive. Multiple buyers can bid. Auction type `at=3` (private auction).
 
+### Linear TV
+
+Linear TV isn't quoted here: it needs daypart, CPP and GRP terms. A request with `media_type: linear_tv`, or for a product whose inventory type is `linear_tv` or `linear` (whatever `media_type` says), returns 400 `unsupported_capability` with `capability: "linear_tv"`.
+
 ### Pricing Calculation
 
 The seller evaluates the quote using the `PricingRulesEngine`:

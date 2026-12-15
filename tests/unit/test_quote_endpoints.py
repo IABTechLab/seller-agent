@@ -237,6 +237,52 @@ class TestCreateQuote:
         assert detail["error"] == "unsupported_capability"
         assert detail["unsupported"][0]["capability"] == "linear_tv"
 
+    @pytest.mark.parametrize("inventory_type", ["linear_tv", "linear"])
+    @pytest.mark.parametrize("media_type", [None, "digital", "ctv"])
+    async def test_linear_product_is_not_quoted_as_digital(
+        self, client, mock_storage, inventory_type, media_type
+    ):
+        """The product decides: a linear TV product is never priced as a
+        digital CPM, whatever media type the request gives or omits."""
+        products = {"nbc-primetime": _make_product(inventory_type=inventory_type)}
+        body = _body(product_id="nbc-primetime", deal_type="PG", impressions=1000000)
+        if media_type:
+            body["media_type"] = media_type
+        with (
+            patch(
+                "ad_seller.interfaces.api.main._get_static_product_catalog",
+                return_value=_mock_catalog(products),
+            ),
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+        ):
+            resp = await client.post("/api/v1/quotes", json=body)
+
+        assert resp.status_code == 400, resp.text
+        detail = resp.json()["detail"]
+        assert detail["error"] == "unsupported_capability"
+        (unsupported,) = detail["unsupported"]
+        assert (unsupported["capability"], unsupported["path"]) == ("linear_tv", "product_id")
+        assert "nbc-primetime" in detail["message"]
+        assert mock_storage._store == {}
+
+    async def test_mcp_request_quote_refuses_a_linear_product(self, mock_storage):
+        """The MCP tool has no media type to send, so only the product can say."""
+        import json
+
+        from ad_seller.interfaces import mcp_server
+
+        products = {"nbc-primetime": _make_product(inventory_type="linear_tv")}
+        with (
+            patch.object(
+                mcp_server, "_static_catalog", AsyncMock(return_value=_mock_catalog(products))
+            ),
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+        ):
+            reply = json.loads(await mcp_server.request_quote("nbc-primetime", "PD", 1000000))
+
+        assert reply["detail"]["error"] == "unsupported_capability"
+        assert mock_storage._store == {}
+
     async def test_target_cpm_accepted_when_above_floor(self, client, mock_storage):
         with (
             patch(
