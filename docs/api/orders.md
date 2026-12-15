@@ -8,7 +8,7 @@ Every booking path opens the deal's order: quote booking (`POST /api/v1/deals`),
 
 The quote booking response is the shared deal envelope, which has no order field, so a buyer finds its order with `GET /api/v1/orders?deal_id=<deal_id>`. Template booking and curated deals return `order_id` directly. A change request can also name the deal instead of the order.
 
-When a deal stops trading, its order is cancelled: bulk `cancel`, deprecation, and migration (the replaced deal's order) all do this. An order the state machine can't cancel (`completed`, or confirmed by an ad server as `booked`) keeps its status and gets an entry in `notes` instead.
+When a deal stops trading, its order is cancelled: a full cancellation effective today (`POST /api/v1/deals/{deal_id}/cancel`, or bulk `cancel`), deprecation, migration (the replaced deal's order), and a booking that expires before it is activated all do this. A partial cancellation, or a full one with a later `effective_date`, leaves the order open while the deal still trades. An order the state machine can't cancel (`completed`, or confirmed by an ad server as `booked`) keeps its status and gets an entry in `notes` instead.
 
 ## Order Terms
 
