@@ -317,7 +317,7 @@ class TestKeyReleaseIsBestEffort:
                 raise RuntimeError("database is locked")
             return await original_get(key)
 
-        async def book(_request):
+        async def book(_request, buyer_id=None):
             release[0] = True
             raise refused
 

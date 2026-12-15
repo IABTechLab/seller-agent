@@ -95,7 +95,7 @@ local server through the `mcp-remote` bridge with the key in a header.
 | `deprecate_deal` | Sunset a deal with reason and optional replacement |
 | `get_deal_lineage` | Walk the deal evolution chain |
 | `export_deals` | Export in DSP format (TTD, DV360, Amazon, Xandr) |
-| `bulk_deal_operations` | Batch create/update/cancel |
+| `bulk_deal_operations` | Batch create/update/cancel (cancel needs an operator key) |
 | `troubleshoot_deal` | SSP diagnostics for underperforming deals |
 
 ### Orders & Approvals
