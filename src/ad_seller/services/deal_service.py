@@ -12,6 +12,7 @@ exactly as the endpoints raised them, and imports of storage/flows/clients
 stay function-level so existing test patch points keep working.
 """
 
+import copy
 import hashlib
 import logging
 import uuid
@@ -19,6 +20,8 @@ from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from fastapi import HTTPException
+
+from ..models.currency import format_price, seller_currency
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +251,26 @@ async def _resolve_accepted_negotiation(storage: Any, quote_id: str) -> Optional
     return None
 
 
+def _quote_already_booked(status: Any) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "error": "quote_already_booked",
+            "message": f"Quote status is '{status}', expected 'available'.",
+        },
+    )
+
+
+async def _claim_quote(
+    storage: Any, quote_id: str, as_read: dict[str, Any], claimed: dict[str, Any]
+) -> bool:
+    """Move a quote from the state it was read in to ``claimed``, atomically.
+
+    Exactly one of any number of concurrent bookings, across workers, wins.
+    """
+    return bool(await storage.compare_and_set(f"quote:{quote_id}", as_read, claimed))
+
+
 async def book_deal(request: Any) -> dict[str, Any]:
     """Book a deal from a previously issued quote (``DealBookingRequestModel``).
 
@@ -264,6 +287,7 @@ async def book_deal(request: Any) -> dict[str, Any]:
 
     # Retrieve the quote
     quote = await storage.get_quote(request.quote_id)
+    as_read = copy.deepcopy(quote)
     if not quote:
         raise HTTPException(
             status_code=404,
@@ -278,7 +302,8 @@ async def book_deal(request: Any) -> dict[str, Any]:
         expires = datetime.fromisoformat(quote["expires_at"].rstrip("Z"))
         if datetime.utcnow() > expires:
             quote["status"] = QuoteStatus.EXPIRED.value
-            await storage.set_quote(request.quote_id, quote, ttl=3600)
+            if await _claim_quote(storage, request.quote_id, as_read, quote):
+                await storage.set_quote(request.quote_id, quote, ttl=3600)
             raise HTTPException(
                 status_code=410,
                 detail={
@@ -289,13 +314,7 @@ async def book_deal(request: Any) -> dict[str, Any]:
 
     # Validate status — must be "available"
     if quote.get("status") != QuoteStatus.AVAILABLE.value:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "error": "quote_already_booked",
-                "message": f"Quote status is '{quote.get('status')}', expected 'available'.",
-            },
-        )
+        raise _quote_already_booked(quote.get("status"))
 
     # Honor ACCEPTED negotiation state on this quote: when a negotiation about
     # this quote concluded accepted, the booking strikes the AGREED price, not
@@ -338,7 +357,7 @@ async def book_deal(request: Any) -> dict[str, Any]:
                 "final_cpm": agreed_cpm,
                 "rationale": (
                     f"{quote['pricing'].get('rationale', '')} | Negotiated to "
-                    f"${agreed_cpm:.2f} CPM ({negotiation.get('negotiation_id')})"
+                    f"{format_price(agreed_cpm, seller_currency())} CPM ({negotiation.get('negotiation_id')})"
                 ).strip(" |"),
             },
         }
@@ -369,13 +388,14 @@ async def book_deal(request: Any) -> dict[str, Any]:
 
     from ..models.quotes import QuotePricing, QuoteProductInfo, QuoteTerms
 
+    pricing = QuotePricing(**quote["pricing"])
     deal = DealBookingResponse(
         deal_id=deal_id,
         deal_type=quote["deal_type"],
         status=DealBookingStatus.PROPOSED,
         quote_id=request.quote_id,
         product=QuoteProductInfo(**quote["product"]),
-        pricing=QuotePricing(**quote["pricing"]),
+        pricing=pricing,
         terms=QuoteTerms(**quote["terms"]),
         buyer_tier=quote.get("buyer_tier", "public"),
         expires_at=deal_expires.isoformat() + "Z",
@@ -387,7 +407,7 @@ async def book_deal(request: Any) -> dict[str, Any]:
         openrtb_params={
             "id": deal_id,
             "bidfloor": quote["pricing"]["final_cpm"],
-            "bidfloorcur": "USD",
+            "bidfloorcur": pricing.currency,
             "at": 3 if quote["deal_type"] == "PA" else 1,
             "wseat": [],
         },
@@ -415,15 +435,31 @@ async def book_deal(request: Any) -> dict[str, Any]:
             request.quote_id,
         )
 
-    # Update quote status to "booked" and link deal_id
+    # Claim the quote for this deal before anything else is written, so
+    # concurrent bookings of it can't each mint a deal.
     quote["status"] = QuoteStatus.BOOKED.value
     quote["deal_id"] = deal_id
-    await storage.set_quote(request.quote_id, quote, ttl=86400)
-
-    # Store the deal in deal storage (coexists with proposal-based deals).
-    # The snapshot fields land on the persisted record so
-    # `honor_audience_plan_snapshot()` can read them at fulfillment time.
-    await storage.set_deal(deal_id, deal_data)
+    if not await _claim_quote(storage, request.quote_id, as_read, quote):
+        current = await storage.get_quote(request.quote_id)
+        raise _quote_already_booked((current or {}).get("status"))
+    try:
+        await storage.set_quote(request.quote_id, quote, ttl=86400)
+        # Store the deal in deal storage (coexists with proposal-based deals).
+        # The snapshot fields land on the persisted record so
+        # `honor_audience_plan_snapshot()` can read them at fulfillment time.
+        await storage.set_deal(deal_id, deal_data)
+    except BaseException:
+        try:
+            await _claim_quote(storage, request.quote_id, quote, as_read)
+            await storage.delete(f"deal:{deal_id}")
+        except Exception as undo_error:
+            logger.warning(
+                "Could not undo the claim on quote %s for deal %s (%s)",
+                request.quote_id,
+                deal_id,
+                type(undo_error).__name__,
+            )
+        raise
     await _emit_deal_created(deal_data, source="quote")
 
     return deal_data
@@ -645,7 +681,7 @@ async def create_deal_from_template(
         "status": DealBookingStatus.CONFIRMED.value,
         "product_id": request.product_id,
         "actual_price_cpm": final_cpm,
-        "currency": "USD",
+        "currency": seller_currency(),
         "impressions": request.impressions,
         "flight_start": flight_start,
         "flight_end": flight_end,
@@ -709,7 +745,7 @@ def _check_buyer_max_cpm(
             status_code=422,
             detail={
                 "error": "below_floor_price",
-                "message": f"Buyer max CPM ${max_cpm:.2f} is below seller minimum ${seller_cpm:.2f}.",
+                "message": f"Buyer max CPM {format_price(max_cpm, seller_currency())} is below seller minimum {format_price(seller_cpm, seller_currency())}.",
                 "seller_minimum_cpm": seller_cpm,
                 "buyer_max_cpm": max_cpm,
                 "product_id": product_id,
@@ -820,6 +856,7 @@ async def bulk_deal_operations(operations: list[Any]) -> list[dict[str, Any]]:
                         _result(i, "create", False, error=f"Quote '{op.quote_id}' not found")
                     )
                     continue
+                as_read = copy.deepcopy(quote)
 
                 if quote.get("status") != QuoteStatus.AVAILABLE.value:
                     results.append(
@@ -851,11 +888,25 @@ async def bulk_deal_operations(operations: list[Any]) -> list[dict[str, Any]]:
                     "created_at": now.isoformat() + "Z",
                     "notes": op.notes,
                 }
-                await storage.set_deal(deal_id, deal_data)
-
-                # Mark quote as booked
                 quote["status"] = QuoteStatus.BOOKED.value
-                await storage.set_quote(op.quote_id, quote)
+                quote["deal_id"] = deal_id
+                if not await _claim_quote(storage, op.quote_id, as_read, quote):
+                    current = await storage.get_quote(op.quote_id) or {}
+                    results.append(
+                        _result(
+                            i,
+                            "create",
+                            False,
+                            error=f"Quote status is '{current.get('status')}', expected 'available'",
+                        )
+                    )
+                    continue
+                try:
+                    await storage.set_quote(op.quote_id, quote)
+                    await storage.set_deal(deal_id, deal_data)
+                except Exception:
+                    await _claim_quote(storage, op.quote_id, quote, as_read)
+                    raise
                 await _emit_deal_created(deal_data, source="bulk")
 
                 results.append(_result(i, "create", True, deal_id=deal_id))
@@ -948,9 +999,33 @@ def _stored_deal_cpm(deal: dict[str, Any]) -> Optional[float]:
     return deal.get("total_cpm")
 
 
-def _dv360_money(cpm: Optional[float]) -> dict[str, Any]:
+def _stored_deal_currency(deal: dict[str, Any]) -> str:
+    """The currency a stored deal is priced in.
+
+    Records written before deals carried a currency were all priced in USD.
+    """
+    pricing = deal.get("pricing")
+    pricing_currency = pricing.get("currency") if isinstance(pricing, dict) else None
+    return deal.get("currency") or pricing_currency or "USD"
+
+
+def _outgoing_deal_currency(stored_deal: Optional[dict[str, Any]], explicit_price: Any) -> str:
+    """The currency to send a deal out in.
+
+    A stored deal keeps its own currency unless the caller supplies a new price,
+    which is in the seller currency.
+    """
+    currency: str = (
+        _stored_deal_currency(stored_deal)
+        if stored_deal and not explicit_price
+        else seller_currency()
+    )
+    return currency
+
+
+def _dv360_money(cpm: Optional[float], currency: str) -> dict[str, Any]:
     units, nanos = divmod(round((cpm or 0) * 1_000_000_000), 1_000_000_000)
-    return {"currencyCode": "USD", "units": str(units), "nanos": nanos}
+    return {"currencyCode": currency, "units": str(units), "nanos": nanos}
 
 
 async def export_deals(format: str = "generic", status: Optional[str] = None) -> dict[str, Any]:
@@ -970,7 +1045,7 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
                     if d.get("deal_type") == "PD"
                     else "PrivateAuction",
                     "BidFloor": _stored_deal_cpm(d) or 0,
-                    "Currency": "USD",
+                    "Currency": _stored_deal_currency(d),
                     "Status": "Active" if d.get("status") == "confirmed" else "Inactive",
                 }
                 for d in all_deals
@@ -985,7 +1060,7 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
                     "dealId": d.get("deal_id"),
                     "displayName": f"Deal {d.get('deal_id')}",
                     "dealType": d.get("deal_type", "PD"),
-                    "fixedCpm": _dv360_money(_stored_deal_cpm(d)),
+                    "fixedCpm": _dv360_money(_stored_deal_cpm(d), _stored_deal_currency(d)),
                     "status": "ACCEPTED" if d.get("status") == "confirmed" else "PENDING",
                 }
                 for d in all_deals
@@ -1003,7 +1078,7 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
                     if d.get("deal_type") in ("PG", "PD")
                     else "SECOND_PRICE",
                     "priceAmount": _stored_deal_cpm(d) or 0,
-                    "priceCurrency": "USD",
+                    "priceCurrency": _stored_deal_currency(d),
                 }
                 for d in all_deals
             ],
@@ -1020,7 +1095,7 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
                         d.get("deal_type"), d.get("deal_type")
                     ),
                     "floor_price": _stored_deal_cpm(d) or 0,
-                    "currency": "USD",
+                    "currency": _stored_deal_currency(d),
                     "active": d.get("status") == "confirmed",
                 }
                 for d in all_deals
@@ -1030,7 +1105,7 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
         # Generic format
         return {
             "format": "generic",
-            "deals": all_deals,
+            "deals": [{**d, "currency": _stored_deal_currency(d)} for d in all_deals],
             "count": len(all_deals),
         }
 
@@ -1056,11 +1131,13 @@ async def push_deal_to_buyers(request: Any) -> dict[str, Any]:
     # Build IAB Deal object
     deal_type = request.deal_type or (stored_deal or {}).get("deal_type", "PD")
     price = request.price or _stored_deal_cpm(stored_deal or {}) or 0
+    currency = _outgoing_deal_currency(stored_deal, request.price)
 
     deal_obj = service.build_deal_object(
         deal_id=request.deal_id,
         deal_type=deal_type,
         price=price,
+        currency=currency,
         name=request.name or (stored_deal or {}).get("name"),
         impressions=request.impressions or (stored_deal or {}).get("impressions"),
         flight_start=request.flight_start or (stored_deal or {}).get("flight_start"),
@@ -1271,6 +1348,7 @@ async def distribute_deal_via_ssp(request: Any) -> dict[str, Any]:
         name=request.name,
         advertiser=request.advertiser,
         cpm=request.cpm,
+        currency=_outgoing_deal_currency(stored_deal, request.cpm),
         buyer_seat_ids=request.buyer_seat_ids or (stored_deal or {}).get("buyer_seat_ids", []),
         account_id=getattr(request, "account_id", None) or (stored_deal or {}).get("account_id"),
         start_date=request.start_date or (stored_deal or {}).get("flight_start"),
@@ -1518,7 +1596,7 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
             status_code=422,
             detail={
                 "error": "below_curated_floor",
-                "message": f"Buyer max CPM ${request.max_cpm:.2f} is below curated price ${curated_deal.total_cpm:.2f} (base ${base_cpm:.2f} + curator fee ${curated_deal.curator_fee_cpm:.2f}).",
+                "message": f"Buyer max CPM {format_price(request.max_cpm, seller_currency())} is below curated price {format_price(curated_deal.total_cpm, seller_currency())} (base {format_price(base_cpm, seller_currency())} + curator fee {format_price(curated_deal.curator_fee_cpm, seller_currency())}).",
                 "base_cpm": base_cpm,
                 "curator_fee_cpm": curated_deal.curator_fee_cpm,
                 "total_cpm": curated_deal.total_cpm,
@@ -1568,7 +1646,7 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
         "base_cpm": base_cpm,
         "curator_fee_cpm": curated_deal.curator_fee_cpm,
         "total_cpm": curated_deal.total_cpm,
-        "currency": "USD",
+        "currency": seller_currency(),
         "impressions": request.impressions,
         "flight_start": flight_start,
         "flight_end": flight_end,
@@ -1600,7 +1678,7 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
             "base_cpm": base_cpm,
             "curator_fee_cpm": curated_deal.curator_fee_cpm,
             "total_cpm": curated_deal.total_cpm,
-            "currency": "USD",
+            "currency": deal_data["currency"],
         },
         "curator": {
             "curator_id": curator.curator_id,
@@ -1671,7 +1749,6 @@ async def migrate_deal(
 
     old_product = old_deal.get("product") if isinstance(old_deal.get("product"), dict) else {}
     old_terms = old_deal.get("terms") if isinstance(old_deal.get("terms"), dict) else {}
-    old_pricing = old_deal.get("pricing") if isinstance(old_deal.get("pricing"), dict) else {}
 
     old_product_id = old_deal.get("product_id") or old_product.get("product_id")
     old_impressions = old_deal.get("impressions") or old_terms.get("impressions")
@@ -1739,7 +1816,9 @@ async def migrate_deal(
         "product_id": product_id,
         "actual_price_cpm": price,
         "migration_pricing": {"basis": basis, "previous_cpm": old_cpm},
-        "currency": old_deal.get("currency") or old_pricing.get("currency") or "USD",
+        "currency": _stored_deal_currency(old_deal)
+        if basis == "carried_over"
+        else seller_currency(),
         "impressions": impressions,
         "flight_start": request.flight_start
         or old_deal.get("flight_start")

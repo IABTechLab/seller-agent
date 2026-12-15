@@ -26,10 +26,42 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Changed
 
+- Change requests now check commercial terms against the deal itself:
+  - A field must match its change type: flight dates only on a
+    `flight_dates` change, impressions on `impressions`, price on
+    `pricing`. Any other field gets 422 `field_not_allowed`.
+  - `old_value` is filled from the deal when left out. When given, it
+    must match the deal, or the request gets 409 `stale_change`.
+    Severity is classified against the deal's stored values, not the
+    caller's.
+  - A date change is minor only when every date moves within 3 days.
+  - A deal that has stopped trading (`cancelled`, `deprecated`, `expired`,
+    `completed`, `failed`, or `proposed` past its `expires_at`) gets 409
+    `deal_closed` on create and apply.
+  - Applying an approved change now updates the deal (price, impressions,
+    flight dates, OpenRTB `bidfloor`) and records it in the deal's
+    `change_history`. Previously only the order metadata changed.
+  - Apply refuses with 409 `stale_change` if the deal changed after the
+    request was made.
+  - A retry after an interrupted apply finishes the order and the request
+    without writing the deal twice.
 - SSP approval resumes now claim an attempt atomically. `GET /approvals/{id}` responses include
   `resume_token`, an attempt identifier that is not a resume credential.
 - Custom `StorageBackend` implementations must implement `compare_and_set` before
   supporting SSP approval resumes. The default raises `NotImplementedError`.
+- A quote books exactly one deal, however many requests race for it (#192).
+  Booking claims the quote (`available` → `booked`) with `compare_and_set`
+  before it writes the deal, so every other concurrent booking gets 409
+  `quote_already_booked`; bulk create does the same. If the deal write fails
+  or the request is cancelled, the claim is undone and the quote is
+  `available` again. **New response:** `POST /api/v1/deals` claims its
+  `idempotency_key` before booking, so a concurrent request with the same key
+  and body gets 409 `idempotency_in_progress` with `Retry-After: 1`, and a
+  retry after it finishes returns the deal. Across several workers this needs
+  Redis; SQLite is single-worker (#194), and Postgres reads wait on #195.
+  **Custom storage backends** must now implement `set_if_absent` as well as
+  `compare_and_set`, or booking fails. `StorageBackend.update_atomically`
+  is new and keeps concurrent appends to the trust-verification index.
 
 - Index Exchange SSP connector rewritten against the real `/v3/deals` API
   (create, get, list, update, clone, troubleshoot, seat-ID to DSP
@@ -74,6 +106,22 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   whichever ids a given message happened to carry, so a continuation leading
   with a different id continues the same negotiation rather than silently
   restarting it at round one.
+- The seller prices in the currency set by `DEFAULT_CURRENCY` (a three-letter
+  code, default `USD`) instead of always USD (#177, #183). Products, rate card
+  entries, quotes, negotiation rounds and new deals from every booking path
+  (quote, template, curated, migration) are priced in it, and quote bookings
+  carry it as OpenRTB `bidfloorcur`. Amounts are never converted: a buyer
+  price, rate card entry or catalog row in another currency is rejected.
+  A deal's currency is fixed when it is booked. DSP exports (every format,
+  including `generic`, which now has a `currency` key on each deal), the IAB
+  Deals API push and SSP distribution use the deal's own stored currency.
+  Deals stored before deals carried a currency are reported as USD and are
+  never relabelled. A migrated deal keeps the old deal's currency unless a
+  new `max_cpm` is given, which is in the seller currency; an explicit price
+  on a push or SSP distribution is also in the seller currency. Price text
+  shows `$12.50` for USD and `12.50 GBP` otherwise. **Behavior change on a
+  non-USD seller:** these fields change from `USD` to the configured code.
+  A USD seller sees no change.
 
 ### Fixed
 
@@ -96,6 +144,25 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   `temperature`, so `build_llm` omits `LLM_TEMPERATURE` for it, as it
   already does for the Opus 4.7+ manager default. The Bedrock examples
   are unchanged: Bedrock still serves Sonnet 4.5.
+- **MCP `create_package` packages are visible to buyers.** They were
+  stored as `DRAFT` with no placements, so `list_packages` and the media
+  kit never showed them. They are now created `ACTIVE`, as
+  `POST /packages` does, with placements from the new `product_ids` or
+  from every catalog product of `inventory_type`, and saved through
+  `MediaKitService.create_package`. Invalid terms (empty name, a price of
+  0 or less, a floor above the base price) or no matching products are
+  rejected and nothing is stored. REST and MCP now share
+  `catalog_service.resolve_product_ids`.
+- **MCP `set_approval_gates` takes effect without a restart.** It only
+  wrote `.env`, so the cached settings kept the old gates. It now updates
+  the running settings first and then saves `.env` best-effort; the reply
+  says which values will survive a restart, and warns when `.env` can't be
+  written or an environment variable overrides it. The change reaches
+  only the process that handled the call, so with several workers the
+  others keep the old gates until a restart. Unknown flow names are
+  rejected (the known names are `APPROVAL_FLOWS`, returned by
+  `list_configurable_flows`), `timeout_hours` now takes effect and must
+  be at least 1, and spaces in `required_flows` are trimmed.
 - CSV/S3 inventory now keeps the `inventory_type` declared in the row
   instead of guessing it from the name, ad formats or sizes. Rows that
   declare `ctv` were being served as `display`, and `linear`,
