@@ -251,7 +251,12 @@ async def get_setup_status() -> str:
     await _get_storage()  # verify storage is accessible
 
     # Check each area
-    identity_configured = settings.seller_organization_name != "Default Publisher"
+    from ..config.settings import Settings
+
+    identity_configured = (
+        settings.seller_organization_name
+        != Settings.model_fields["seller_organization_name"].default
+    )
     ad_server_configured = _ad_server_configured(settings)
     ssp_configured = bool(settings.ssp_connectors)
 
