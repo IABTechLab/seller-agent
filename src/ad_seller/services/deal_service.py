@@ -500,6 +500,9 @@ async def get_deal(deal_id: str) -> dict[str, Any]:
         if datetime.utcnow() > expires:
             deal["status"] = "expired"
             await storage.set_deal(deal_id, deal)
+            await order_service.close_order_for_deal(
+                storage, deal_id, reason="Deal expired before it was activated"
+            )
 
     return deal
 

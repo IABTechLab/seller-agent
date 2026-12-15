@@ -655,3 +655,220 @@ class TestWhoSeesTerms:
         assert "terms" not in created
         assert created["order_id"] == listed["orders"][0]["order_id"]
 
+
+def _future_terms(days_out=10, length=30, impressions=1_000_000):
+    start = datetime.utcnow().date() + timedelta(days=days_out)
+    return {
+        "impressions": impressions,
+        "flight_start": start.isoformat(),
+        "flight_end": (start + timedelta(days=length)).isoformat(),
+        "guaranteed": False,
+    }
+
+
+class TestOrderInsideQuoteClaim:
+    async def test_concurrent_bookings_open_one_order(self, client, storage):
+        import asyncio
+
+        await storage.set_quote("qt-race", _make_available_quote(quote_id="qt-race"))
+        _authenticate()
+
+        responses = await asyncio.gather(
+            *[
+                client.post(
+                    "/api/v1/deals", json={"idempotency_key": f"r{i}", "quote_id": "qt-race"}
+                )
+                for i in range(8)
+            ]
+        )
+
+        assert sorted(r.status_code for r in responses) == [200] + [409] * 7
+        deals = await storage.list_deals()
+        orders = await _orders(storage)
+        assert len(deals) == 1 and len(orders) == 1
+        assert orders[0]["deal_id"] == deals[0]["deal_id"]
+        assert deals[0]["order_id"] == orders[0]["order_id"]
+
+    @pytest.mark.parametrize("failing", ["set_deal", "set_quote"])
+    async def test_failed_booking_write_removes_the_order(self, client, storage, failing):
+        await storage.set_quote("qt-fail", _make_available_quote(quote_id="qt-fail"))
+        _authenticate()
+
+        with patch.object(storage, failing, AsyncMock(side_effect=RuntimeError("disk full"))):
+            with pytest.raises(RuntimeError):
+                await client.post(
+                    "/api/v1/deals", json={"idempotency_key": "f", "quote_id": "qt-fail"}
+                )
+
+        assert await _orders(storage) == []
+        assert await storage.list_deals() == []
+        assert (await storage.get_quote("qt-fail"))["status"] == "available"
+
+    async def test_rebooking_after_a_failed_write_opens_one_order(self, client, storage):
+        await storage.set_quote("qt-retry", _make_available_quote(quote_id="qt-retry"))
+        _authenticate()
+        with patch.object(storage, "set_deal", AsyncMock(side_effect=RuntimeError("down"))):
+            with pytest.raises(RuntimeError):
+                await client.post(
+                    "/api/v1/deals", json={"idempotency_key": "x1", "quote_id": "qt-retry"}
+                )
+
+        resp = await client.post(
+            "/api/v1/deals", json={"idempotency_key": "x2", "quote_id": "qt-retry"}
+        )
+
+        assert resp.status_code == 200, resp.text
+        orders = await _orders(storage)
+        assert [o["deal_id"] for o in orders] == [resp.json()["deal"]["deal_id"]]
+
+    async def test_bulk_race_loser_opens_no_order(self, client, storage):
+        await storage.set_quote("qt-bulk-race", _make_available_quote(quote_id="qt-bulk-race"))
+        claim = AsyncMock(return_value=False)
+
+        with patch("ad_seller.services.deal_service._claim_quote", claim):
+            resp = await client.post(
+                "/api/v1/deals/bulk",
+                json={"operations": [{"action": "create", "quote_id": "qt-bulk-race"}]},
+            )
+
+        assert resp.json()["results"][0]["success"] is False
+        assert await _orders(storage) == []
+
+    @pytest.mark.parametrize("failing", ["set_deal", "set_quote"])
+    async def test_bulk_failed_write_removes_the_order(self, client, storage, failing):
+        await storage.set_quote("qt-bulk-fail", _make_available_quote(quote_id="qt-bulk-fail"))
+
+        with patch.object(storage, failing, AsyncMock(side_effect=RuntimeError("disk full"))):
+            resp = await client.post(
+                "/api/v1/deals/bulk",
+                json={"operations": [{"action": "create", "quote_id": "qt-bulk-fail"}]},
+            )
+
+        assert resp.json()["results"][0]["success"] is False
+        assert await _orders(storage) == []
+        assert await storage.list_deals() == []
+        assert (await storage.get_quote("qt-bulk-fail"))["status"] == "available"
+
+    async def test_direct_and_bulk_booking_race_opens_one_order(self, client, storage):
+        import asyncio
+
+        await storage.set_quote("qt-mixed", _make_available_quote(quote_id="qt-mixed"))
+        _authenticate()
+
+        await asyncio.gather(
+            client.post("/api/v1/deals", json={"idempotency_key": "m1", "quote_id": "qt-mixed"}),
+            client.post(
+                "/api/v1/deals/bulk",
+                json={"operations": [{"action": "create", "quote_id": "qt-mixed"}]},
+            ),
+        )
+
+        deals = await storage.list_deals()
+        orders = await _orders(storage)
+        assert len(deals) == 1
+        assert [o["deal_id"] for o in orders] == [deals[0]["deal_id"]]
+
+
+class TestExpiryClosesOrder:
+    async def _expire(self, storage, deal_id):
+        deal = await storage.get_deal(deal_id)
+        deal["expires_at"] = (datetime.utcnow() - timedelta(minutes=1)).isoformat() + "Z"
+        await storage.set_deal(deal_id, deal)
+
+    async def test_expired_booking_cancels_its_order(self, client, storage):
+        deal_id = await _book_quote(client, storage)
+        order_id = (await storage.get_deal(deal_id))["order_id"]
+        await self._expire(storage, deal_id)
+
+        resp = await client.get(f"/api/v1/deals/{deal_id}")
+
+        assert resp.json()["deal"]["status"] == "expired"
+        order = await storage.get_order(order_id)
+        assert order["status"] == "cancelled"
+        last = order["audit_log"]["transitions"][-1]
+        assert (last["from_status"], last["to_status"]) == ("approved", "cancelled")
+        assert "expired" in last["reason"]
+
+    async def test_unexpired_booking_keeps_its_order(self, client, storage):
+        deal_id = await _book_quote(client, storage)
+        order_id = (await storage.get_deal(deal_id))["order_id"]
+
+        await client.get(f"/api/v1/deals/{deal_id}")
+
+        assert (await storage.get_order(order_id))["status"] == "approved"
+
+    async def test_repeated_reads_after_expiry_leave_the_order_alone(self, client, storage):
+        deal_id = await _book_quote(client, storage)
+        order_id = (await storage.get_deal(deal_id))["order_id"]
+        await self._expire(storage, deal_id)
+        await client.get(f"/api/v1/deals/{deal_id}")
+        first = await storage.get_order(order_id)
+
+        await client.get(f"/api/v1/deals/{deal_id}")
+
+        assert await storage.get_order(order_id) == first
+
+    async def test_order_confirmed_by_ad_server_gets_a_note(self, client, storage):
+        deal_id = await _book_quote(client, storage)
+        order_id = (await storage.get_deal(deal_id))["order_id"]
+        for status in ("in_progress", "syncing", "booked"):
+            await order_service.transition_order(order_id, status)
+        await self._expire(storage, deal_id)
+
+        await client.get(f"/api/v1/deals/{deal_id}")
+
+        order = await storage.get_order(order_id)
+        assert order["status"] == "booked"
+        assert "expired" in order["notes"][-1]["message"]
+
+    async def test_expiring_deal_without_order(self, client, storage):
+        past = (datetime.utcnow() - timedelta(minutes=1)).isoformat() + "Z"
+        await storage.set_deal(
+            "DEMO-OLD",
+            {"deal_id": "DEMO-OLD", "deal_type": "PD", "status": "proposed", "expires_at": past},
+        )
+
+        resp = await client.get("/api/v1/deals/DEMO-OLD")
+
+        assert resp.status_code == 200, resp.text
+        assert (await storage.get_deal("DEMO-OLD"))["status"] == "expired"
+        assert await _orders(storage) == []
+
+
+class TestCancellationClosesOrder:
+    async def _cancel(self, client, deal_id, **body):
+        _as_operator()
+        return await client.post(
+            f"/api/v1/deals/{deal_id}/cancel", json={"reason": "campaign withdrawn", **body}
+        )
+
+    async def test_full_cancellation_cancels_the_order(self, client, storage):
+        deal_id = await _book_quote(client, storage, terms=_future_terms())
+        order_id = (await storage.get_deal(deal_id))["order_id"]
+
+        resp = await self._cancel(client, deal_id, cancel_pct=1.0)
+
+        assert resp.status_code == 200, resp.text
+        order = await storage.get_order(order_id)
+        assert order["status"] == "cancelled"
+        assert "campaign withdrawn" in order["audit_log"]["transitions"][-1]["reason"]
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"cancel_pct": 0.5},
+            {
+                "cancel_pct": 1.0,
+                "effective_date": (datetime.utcnow().date() + timedelta(days=15)).isoformat(),
+            },
+        ],
+        ids=["partial", "full-later"],
+    )
+    async def test_deal_still_trading_keeps_its_order(self, client, storage, body):
+        deal_id = await _book_quote(client, storage, terms=_future_terms())
+        order_id = (await storage.get_deal(deal_id))["order_id"]
+
+        resp = await self._cancel(client, deal_id, **body)
+
+        assert resp.status_code == 200, resp.text
+        assert (await storage.get_order(order_id))["status"] == "approved"
