@@ -39,7 +39,9 @@ from iab_agentic_primitives.protocol import DealBookingResponse
 from iab_agentic_primitives.protocol import (
     ProductAvailsSearch as ProductAvailsSearch,  # noqa: PLC0414 — explicit re-export
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from ...models.currency import normalize_currency_code, seller_currency
 
 
 class PricingRequest(BaseModel):
@@ -586,9 +588,14 @@ class RateCardEntry(BaseModel):
 
     inventory_type: str  # display, video, ctv, mobile_app, native, audio
     base_cpm: float = Field(gt=0)  # a rate card entry can never price at or below zero
-    currency: str = "USD"
+    currency: str = Field(default_factory=seller_currency)
     effective_date: Optional[str] = None
     notes: Optional[str] = None
+
+    @field_validator("currency", mode="before")
+    @classmethod
+    def _validate_currency(cls, value: object) -> str:
+        return normalize_currency_code(value)
 
 
 class RateCardResponse(BaseModel):

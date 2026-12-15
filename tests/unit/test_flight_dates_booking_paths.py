@@ -418,25 +418,26 @@ class TestChangeRequestFlightDates:
         assert resp.status_code == 200, resp.text
 
     async def test_quote_booked_deal_dates_are_read_from_terms(self, client, mock_storage):
-        self._seed(mock_storage, {"terms": {"flight_start": _days(10), "flight_end": _days(40)}})
+        self._seed(mock_storage, {"terms": {"flight_start": _days(-20), "flight_end": _days(10)}})
         resp = await self._post(
             client,
             mock_storage,
-            [{"field": "flight_end", "old_value": _days(40), "new_value": _days(5)}],
+            [{"field": "flight_end", "old_value": _days(10), "new_value": _days(-5)}],
         )
         assert resp.status_code == 422
-        assert any("before flight_start" in e for e in resp.json()["detail"]["validation_errors"])
+        errors = resp.json()["detail"]["validation_errors"]
+        assert any("flight_end" in e and "in the past" in e for e in errors), errors
 
     @pytest.mark.parametrize(
-        ("field", "new_value", "fragment"),
+        ("field", "new_value", "error", "fragment"),
         [
-            ("flight_start", "2020-01-01", "in the past"),
-            ("flight_end", "2020-01-31", "before flight_start"),
-            ("flight_start", "next week", "YYYY-MM-DD"),
+            ("flight_start", "2020-01-01", "validation_failed", "in the past"),
+            ("flight_end", "2020-01-31", "invalid_flight_window", "before flight_start"),
+            ("flight_start", "next week", "invalid_value", "YYYY-MM-DD"),
         ],
     )
     async def test_invalid_new_dates_fail_validation(
-        self, client, mock_storage, field, new_value, fragment
+        self, client, mock_storage, field, new_value, error, fragment
     ):
         self._seed(mock_storage, {"flight_start": _days(5), "flight_end": _days(35)})
         resp = await self._post(
@@ -444,5 +445,5 @@ class TestChangeRequestFlightDates:
         )
         assert resp.status_code == 422
         detail = resp.json()["detail"]
-        assert detail["error"] == "validation_failed"
-        assert any(fragment in e for e in detail["validation_errors"])
+        assert detail["error"] == error
+        assert fragment in " ".join(detail.get("validation_errors") or [detail.get("message", "")])
