@@ -18,6 +18,7 @@ from crewai.flow.flow import Flow, listen, or_, start
 
 from ..config import get_settings
 from ..models.buyer_identity import AccessTier, BuyerContext
+from ..models.currency import format_price_range, seller_currency
 from ..models.flow_state import ExecutionStatus, SellerFlowState
 from ..models.pricing_tiers import TieredPricingConfig
 
@@ -123,7 +124,9 @@ class DiscoveryInquiryFlow(Flow[DiscoveryState]):
                 variance = tier_config.price_range_variance
                 low = product.base_cpm * (1 - variance)
                 high = product.base_cpm * (1 + variance)
-                product_info["price_range"] = f"${low:.0f}-${high:.0f} CPM"
+                product_info["price_range"] = (
+                    f"{format_price_range(low, high, seller_currency())} CPM"
+                )
 
             catalog.append(product_info)
 
@@ -171,7 +174,7 @@ class DiscoveryInquiryFlow(Flow[DiscoveryState]):
                 variance = tier_config.price_range_variance
                 low = product.base_cpm * (1 - variance)
                 high = product.base_cpm * (1 + variance)
-                price_info["price_range"] = f"${low:.0f}-${high:.0f}"
+                price_info["price_range"] = f"{format_price_range(low, high, seller_currency())}"
 
             product_pricing.append(price_info)
 

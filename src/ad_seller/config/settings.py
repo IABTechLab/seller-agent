@@ -9,13 +9,22 @@ from functools import lru_cache
 from typing import Optional
 
 from dotenv import find_dotenv
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 
 # Find .env file by searching up from current working directory
 _ENV_FILE = find_dotenv(usecwd=True)
+
+
+# Approval gates that APPROVAL_REQUIRED_FLOWS can turn on: each name here is
+# read by the code that holds that flow for approval. A name missing from
+# this map would be accepted and switch nothing on, so the operator tools
+# reject it; add a name here in the same change that starts reading it.
+APPROVAL_FLOWS: dict[str, str] = {
+    "proposal_decision": "a proposal's accept/counter decision (proposal and negotiation flows)",
+}
 
 
 class Settings(BaseSettings):
@@ -230,7 +239,7 @@ class Settings(BaseSettings):
     approval_gate_enabled: bool = False  # Default off, opt-in
     approval_timeout_hours: int = 24
     approval_required_flows: str = (
-        ""  # Comma-separated gate names: "proposal_decision,deal_registration"
+        ""  # Comma-separated gate names from APPROVAL_FLOWS, e.g. "proposal_decision"
     )
     # Mandatory (threshold-driven) approval gate. When > 0, any proposal whose
     # gross deal value (CPM x impressions / 1000) is >= this amount ALWAYS
@@ -282,6 +291,13 @@ class Settings(BaseSettings):
             or os.environ.get("CHROMA_OPENAI_API_KEY")
             or os.environ.get("BEDROCK_AGENTCORE_MEMORY_ID")
         )
+
+    @field_validator("default_currency", mode="before")
+    @classmethod
+    def _validate_default_currency(cls, value: object) -> str:
+        from ..models.currency import normalize_currency_code
+
+        return normalize_currency_code(value)
 
     @model_validator(mode="after")
     def _validate_crew_memory_config(self) -> "Settings":
