@@ -243,6 +243,58 @@ class TestApprovalGateSettingsAreHonest:
         assert not any("APPROVAL_GATE_ENABLED" in w for w in result.get("warnings", []))
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("raw", "enabled", "overrides"),
+        [
+            ("True", True, False),
+            ("1", True, False),
+            ("off", False, False),
+            ("0", True, True),
+            ("True", False, True),
+            ("not-a-bool", True, True),
+        ],
+    )
+    async def test_environment_value_is_compared_as_settings_read_it(
+        self, live_settings, monkeypatch, raw, enabled, overrides
+    ):
+        monkeypatch.setenv("APPROVAL_GATE_ENABLED", raw)
+        result = json.loads(await mcp_server.set_approval_gates(enabled, "proposal_decision"))
+        warned = any("APPROVAL_GATE_ENABLED" in w for w in result.get("warnings", []))
+        assert warned is overrides
+
+    @pytest.mark.asyncio
+    async def test_saves_to_the_env_file_settings_loaded(
+        self, live_settings, tmp_path, monkeypatch
+    ):
+        """A .env in a parent directory is updated, not hidden by a new one."""
+        (tmp_path / ".env").write_text("SELLER_DOMAIN=pub.example\nAPPROVAL_GATE_ENABLED=false\n")
+        (tmp_path / "app").mkdir()
+        monkeypatch.chdir(tmp_path / "app")
+
+        await mcp_server.set_approval_gates(True, "proposal_decision")
+
+        assert not (tmp_path / "app" / ".env").exists()
+        lines = (tmp_path / ".env").read_text().splitlines()
+        assert lines[:2] == ["SELLER_DOMAIN=pub.example", "APPROVAL_GATE_ENABLED=true"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("configured", ["", "deal_registration", " proposal_decision"])
+    async def test_enabling_with_nothing_gated_warns(self, live_settings, configured):
+        live_settings.approval_required_flows = configured
+
+        result = json.loads(await mcp_server.set_approval_gates(True))
+
+        assert any("no known flow is selected" in w for w in result["warnings"])
+
+    @pytest.mark.asyncio
+    async def test_no_flow_warning_when_gating_or_disabling(self, live_settings):
+        live_settings.approval_required_flows = "proposal_decision"
+        assert "warnings" not in json.loads(await mcp_server.set_approval_gates(True))
+
+        live_settings.approval_required_flows = ""
+        assert "warnings" not in json.loads(await mcp_server.set_approval_gates(False))
+
+    @pytest.mark.asyncio
     async def test_known_flows_are_listed(self):
         result = json.loads(await mcp_server.list_configurable_flows())
         assert "proposal_decision" in result["approval_gates"]["known_flows"]

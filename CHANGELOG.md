@@ -177,6 +177,14 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   rejected (the known names are `APPROVAL_FLOWS`, returned by
   `list_configurable_flows`), `timeout_hours` now takes effect and must
   be at least 1, and spaces in `required_flows` are trimmed.
+- **MCP `set_approval_gates` reports what it did accurately.**
+  - It warns when gates are enabled but no known flow is selected. That used
+    to report success and hold nothing.
+  - It no longer warns that the environment overrides a setting when both mean
+    the same, such as `True` or `1` for `true`.
+  - It and `set_publisher_identity` save to the `.env` the server loaded, which
+    can be in a parent directory. They used to create a new one in the working
+    directory, which hid the original after a restart.
 - CSV/S3 inventory now keeps the `inventory_type` declared in the row
   instead of guessing it from the name, ad formats or sizes. Rows that
   declare `ctv` were being served as `display`, and `linear`,
