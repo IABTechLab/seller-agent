@@ -9,6 +9,7 @@ Also provides read/reporting methods for delivery data.
 """
 
 import io
+import logging
 import time
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
@@ -35,8 +36,12 @@ from ..models.gam import (
     GAMUnitType,
 )
 
-_SUPPORTED_VERSIONS = ("v202505", "v202508", "v202511", "v202602")
-_DEFAULT_VERSION = "v202505"
+logger = logging.getLogger(__name__)
+
+# Versions Google still serves. v202608 is the last one: the SOAP API ends on
+# 2028-03-01. Schedule: https://developers.google.com/ad-manager/api/deprecation
+_SUPPORTED_VERSIONS = ("v202511", "v202602", "v202605", "v202608")
+_DEFAULT_VERSION = "v202608"
 
 
 class GAMSoapClient:
@@ -68,6 +73,14 @@ class GAMSoapClient:
         self.application_name = settings.gam_application_name
         raw_version = settings.gam_api_version or _DEFAULT_VERSION
         self.api_version = raw_version if raw_version in _SUPPORTED_VERSIONS else _DEFAULT_VERSION
+        if self.api_version != raw_version:
+            logger.warning(
+                "GAM_API_VERSION=%s is not a supported Ad Manager SOAP version; using %s. "
+                "Supported: %s",
+                raw_version,
+                self.api_version,
+                ", ".join(_SUPPORTED_VERSIONS),
+            )
         self.default_trafficker_id = settings.gam_default_trafficker_id
 
         self._client: Optional[Any] = None
