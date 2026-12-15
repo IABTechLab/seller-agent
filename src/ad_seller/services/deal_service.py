@@ -22,6 +22,7 @@ from typing import Any, Optional
 from fastapi import HTTPException
 
 from ..models.currency import format_price, seller_currency
+from ..models.supply_chain import published_schain
 
 logger = logging.getLogger(__name__)
 
@@ -783,6 +784,13 @@ def _normalize_deal_type_code(raw: str) -> Optional[str]:
     return _DEAL_TYPE_ALIASES.get(raw.upper())
 
 
+def _generic_export_record(deal: dict[str, Any]) -> dict[str, Any]:
+    record = {**deal, "currency": _stored_deal_currency(deal)}
+    if "schain" in record:
+        record["schain"] = published_schain(record["schain"])
+    return record
+
+
 def _build_seller_schain(extra_nodes: Optional[list[Any]] = None) -> Optional[dict[str, Any]]:
     """This seller's schain, or ``None`` when its identity isn't configured."""
     from ..config import get_settings
@@ -1099,7 +1107,7 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
         # Generic format
         return {
             "format": "generic",
-            "deals": [{**d, "currency": _stored_deal_currency(d)} for d in all_deals],
+            "deals": [_generic_export_record(d) for d in all_deals],
             "count": len(all_deals),
         }
 
@@ -1740,7 +1748,7 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         "parent_deal_id": deal_id,
         "migration_reason": request.reason,
         # Carry forward schain and activation instructions
-        "schain": old_deal.get("schain"),
+        "schain": published_schain(old_deal.get("schain")),
         "activation_instructions": old_deal.get("activation_instructions"),
         "created_at": now.isoformat() + "Z",
     }

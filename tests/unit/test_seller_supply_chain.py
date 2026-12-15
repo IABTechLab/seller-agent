@@ -33,6 +33,7 @@ from ad_seller.models.supply_chain import (  # noqa: E402
     build_seller_schain,
     describe_supply_chain,
     normalize_domain,
+    published_schain,
 )
 from ad_seller.services import deal_service  # noqa: E402
 from tests.unit.test_curated_deal import _catalog as _curated_catalog  # noqa: E402
@@ -504,3 +505,151 @@ class TestSellerTypeSetting:
 
         with pytest.raises(ValidationError, match="SELLER_TYPE must be one of"):
             Settings(_env_file=None)
+
+
+# =============================================================================
+# Deals stored before the seller identity was configurable
+# =============================================================================
+
+_PLACEHOLDER_NODE = {
+    "asi": "demo-publisher.example.com",
+    "sid": "default",
+    "hp": 1,
+    "name": "Demo Publisher",
+    "domain": "demo-publisher.example.com",
+}
+_CURATOR_NODE = {
+    "asi": "curator.example",
+    "sid": "agent-range",
+    "hp": 1,
+    "name": "Range",
+    "domain": "curator.example",
+}
+_CONFIGURED_SCHAIN = {
+    "ver": "1.0",
+    "complete": 1,
+    "nodes": [
+        {"asi": "pub.example", "sid": "pub-1", "hp": 1, "domain": "pub.example"},
+        _CURATOR_NODE,
+    ],
+}
+
+
+def _legacy_schain(*extra_nodes):
+    return {"ver": "1.0", "complete": 1, "nodes": [_PLACEHOLDER_NODE, *extra_nodes]}
+
+
+def _stored_deal(deal_id, schain):
+    deal = {
+        "deal_id": deal_id,
+        "deal_type": "PD",
+        "status": "confirmed",
+        "product_id": "ctv-premium-sports",
+        "actual_price_cpm": 20.0,
+        "impressions": 100_000,
+        "flight_start": "2099-01-01",
+        "flight_end": "2099-01-31",
+    }
+    if schain is not ...:
+        deal["schain"] = schain
+    return deal
+
+
+class TestPublishedSchain:
+    @pytest.mark.parametrize(
+        "schain",
+        [
+            _legacy_schain(),
+            _legacy_schain(_CURATOR_NODE),
+            {"nodes": [{**_CURATOR_NODE, "domain": "demo-publisher.example.com"}]},
+            {"nodes": [_CURATOR_NODE, _PLACEHOLDER_NODE]},
+        ],
+        ids=["single-node", "curated", "placeholder-domain-only", "placeholder-later-node"],
+    )
+    def test_chain_with_a_placeholder_node_is_withheld_whole(self, schain):
+        assert published_schain(schain) is None
+
+    @pytest.mark.parametrize(
+        "schain",
+        [None, {}, {"nodes": []}, {"nodes": None}, [], "schain", {"nodes": "x"}, {"nodes": [1]}],
+        ids=[
+            "none",
+            "empty",
+            "no-nodes",
+            "null-nodes",
+            "list",
+            "string",
+            "nodes-string",
+            "node-int",
+        ],
+    )
+    def test_missing_or_malformed_chain_is_none(self, schain):
+        assert published_schain(schain) is None
+
+    def test_configured_chain_is_unchanged(self):
+        assert published_schain(_CONFIGURED_SCHAIN) == _CONFIGURED_SCHAIN
+
+    def test_sid_default_alone_is_not_a_placeholder(self):
+        schain = {"nodes": [{**_CURATOR_NODE, "sid": "default"}]}
+        assert published_schain(schain) == schain
+
+
+class TestPreUpgradeDealsPublishNoPlaceholder:
+    @pytest.mark.parametrize(
+        "schain", [_legacy_schain(), _legacy_schain(_CURATOR_NODE)], ids=["template", "curated"]
+    )
+    def test_wire_deal_has_no_supply_chain(self, schain):
+        deal = cm.internal_deal_to_shared_deal(_stored_deal("D-OLD", schain))
+        assert deal.supply_chain is None
+
+    def test_wire_deal_keeps_a_configured_chain(self):
+        deal = cm.internal_deal_to_shared_deal(_stored_deal("D-NEW", _CONFIGURED_SCHAIN))
+        assert deal.supply_chain.model_dump(exclude_none=True)["nodes"][0]["asi"] == "pub.example"
+
+    async def test_get_deal_has_no_placeholder(self, client, mock_storage):
+        mock_storage._store["deal:D-OLD"] = _stored_deal("D-OLD", _legacy_schain())
+        with patch("ad_seller.storage.factory.get_storage", return_value=mock_storage):
+            resp = await client.get("/api/v1/deals/D-OLD")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["deal"]["supply_chain"] is None
+        assert "demo-publisher" not in resp.text
+
+    async def test_generic_export_withholds_only_placeholder_chains(self, mock_storage):
+        deals = [
+            _stored_deal("D-OLD", _legacy_schain()),
+            _stored_deal("D-NEW", _CONFIGURED_SCHAIN),
+            _stored_deal("D-NONE", ...),
+        ]
+        mock_storage.list_deals = AsyncMock(return_value=deals)
+        with patch("ad_seller.storage.factory.get_storage", AsyncMock(return_value=mock_storage)):
+            exported = await deal_service.export_deals(format="generic")
+        by_id = {d["deal_id"]: d for d in exported["deals"]}
+        assert by_id["D-OLD"]["schain"] is None
+        assert by_id["D-NEW"]["schain"] == _CONFIGURED_SCHAIN
+        assert "schain" not in by_id["D-NONE"]
+        assert deals[0]["schain"] == _legacy_schain()
+
+    @pytest.mark.parametrize(
+        ("schain", "expected"),
+        [(_legacy_schain(_CURATOR_NODE), None), (_CONFIGURED_SCHAIN, _CONFIGURED_SCHAIN)],
+        ids=["placeholder", "configured"],
+    )
+    async def test_migration_carries_only_a_publishable_chain(self, mock_storage, schain, expected):
+        mock_storage._store["deal:D-OLD"] = _stored_deal("D-OLD", schain)
+        request = SimpleNamespace(
+            deal_type=None,
+            product_id=None,
+            max_cpm=None,
+            impressions=None,
+            flight_start=None,
+            flight_end=None,
+            buyer_seat_ids=None,
+            reason="replace",
+        )
+        with (
+            patch("ad_seller.storage.factory.get_storage", AsyncMock(return_value=mock_storage)),
+            patch("ad_seller.events.helpers.emit_event", AsyncMock()),
+        ):
+            result = await deal_service.migrate_deal("D-OLD", request)
+        assert result["new_deal"]["schain"] == expected
+        assert mock_storage._store[f"deal:{result['new_deal_id']}"]["schain"] == expected

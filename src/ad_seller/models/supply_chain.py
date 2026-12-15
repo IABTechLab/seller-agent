@@ -17,6 +17,8 @@ _DOMAIN = re.compile(r"^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]
 
 SUPPORTED_DEAL_TYPES = ["programmatic_guaranteed", "preferred_deal", "private_auction"]
 
+PLACEHOLDER_SELLER_DOMAIN = "demo-publisher.example.com"
+
 
 class SellersJsonSeller(BaseModel):
     """A seller entry from sellers.json (IAB spec)."""
@@ -219,6 +221,26 @@ def build_seller_schain(
         nodes=[node, *(extra_nodes or [])],
     )
     return schain.model_dump(exclude_none=True)
+
+
+def published_schain(stored: object) -> Optional[dict]:
+    """A stored deal's ``schain`` as it may be published.
+
+    ``None`` when it is missing or malformed, or when any node carries the
+    placeholder seller that deals stored before the seller identity was
+    configurable.
+    """
+    if not isinstance(stored, dict):
+        return None
+    nodes = stored.get("nodes")
+    if not isinstance(nodes, list) or not nodes:
+        return None
+    for node in nodes:
+        if not isinstance(node, dict):
+            return None
+        if PLACEHOLDER_SELLER_DOMAIN in (node.get("asi"), node.get("domain")):
+            return None
+    return stored
 
 
 def describe_supply_chain(settings: Any) -> dict:

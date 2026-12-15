@@ -376,6 +376,8 @@ def internal_deal_status_to_wire(status: Any) -> DealStatus:
 
 def internal_deal_to_shared_deal(data: dict[str, Any]) -> Deal:
     """Build the shared :class:`Deal` primitive from the internal deal dict."""
+    from ...models.supply_chain import published_schain
+
     # Template bookings store flat fields. Preserve nested quote-booked
     # sections when present, including deliberately empty sections.
     product = data.get("product")
@@ -394,6 +396,7 @@ def internal_deal_to_shared_deal(data: dict[str, Any]) -> Deal:
             "flight_start": data.get("flight_start"),
             "flight_end": data.get("flight_end"),
         }
+    schain = published_schain(data.get("schain"))
     return Deal(
         deal_id=data["deal_id"],
         deal_type=DealType(data["deal_type"]),
@@ -411,7 +414,7 @@ def internal_deal_to_shared_deal(data: dict[str, Any]) -> Deal:
         expires_at=_parse_dt(data.get("expires_at")),
         activation_instructions=data.get("activation_instructions", {}) or {},
         openrtb_params=_openrtb_to_shared(data.get("openrtb_params")),
-        supply_chain=SupplyChain(**data["schain"]) if data.get("schain") else None,
+        supply_chain=SupplyChain(**schain) if schain else None,
         created_at=_parse_dt(data.get("created_at")) or datetime.now(),
     )
 
