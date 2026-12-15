@@ -197,6 +197,9 @@ async def post_negotiation_message(
         )
 
     buyer_price = cm.money_to_float(message.buyer_price)
+    currency_detail = cm.foreign_currency_detail(message.buyer_price, "buyer_price")
+    if currency_detail:
+        raise HTTPException(status_code=400, detail=currency_detail)
 
     # Idempotency (FD-12): every negotiation message — priced or terminal —
     # requires idempotency_key on the wire. Scoped per buyer (mirrors

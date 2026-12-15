@@ -52,6 +52,46 @@ class TestUnchangedWhenNoBaseUrl:
         assert llm.max_tokens == 2048
 
 
+# Anthropic model ids that have been retired on the Anthropic API. A shipped
+# default naming one of these fails every LLM call on a fresh install with
+# model_not_found. Extend this list as models retire.
+_RETIRED_ANTHROPIC_MODELS = (
+    "claude-opus-4-20250514",
+    "claude-sonnet-4-20250514",
+    "claude-sonnet-4-5-20250929",
+)
+
+
+class TestShippedDefaults:
+    """The defaults a fresh install runs with must name live models."""
+
+    def _defaults(self, monkeypatch) -> Settings:
+        monkeypatch.delenv("DEFAULT_LLM_MODEL", raising=False)
+        monkeypatch.delenv("MANAGER_LLM_MODEL", raising=False)
+        return _settings()
+
+    def test_default_models_are_not_retired(self, monkeypatch):
+        settings = self._defaults(monkeypatch)
+        for model in (settings.default_llm_model, settings.manager_llm_model):
+            assert not any(retired in model for retired in _RETIRED_ANTHROPIC_MODELS), model
+
+    def test_default_specialist_model_is_current_sonnet(self, monkeypatch):
+        assert self._defaults(monkeypatch).default_llm_model == "anthropic/claude-sonnet-5-5"
+
+    def test_default_specialist_model_drops_temperature(self, monkeypatch):
+        """Sonnet 5.5 rejects ``temperature`` with a 400, so the configured
+        LLM_TEMPERATURE must not reach the API with the shipped default."""
+        settings = self._defaults(monkeypatch)
+        monkeypatch.setattr("ad_seller.llm.get_settings", lambda: settings)
+        llm = build_llm(
+            model=settings.default_llm_model,
+            temperature=settings.llm_temperature,
+            max_tokens=settings.llm_max_tokens,
+        )
+        assert llm.model == "claude-sonnet-5-5"
+        assert llm.temperature is None
+
+
 class TestCustomOpenAICompatibleEndpoint:
     """OPENAI_COMPATIBLE_LLM_API_BASE_URL configured — pins routing to the
     native OpenAI client regardless of the model id's shape, covering NVIDIA

@@ -52,7 +52,7 @@ enumerated from the live FastMCP registry.
 | `resume_approval` | Resume a flow that was paused for approval, after a decision has been |
 | `revoke_api_key` | Revoke an API key. |
 | `set_agent_trust` | Set trust level for a buyer agent. |
-| `set_approval_gates` | Configure approval gates. required_flows is comma-separated: |
+| `set_approval_gates` | Configure approval gates. required_flows is comma-separated gate names |
 | `set_publisher_identity` | Set the publisher's identity (name, domain, organization ID). |
 | `sync_inventory` | Trigger inventory sync from the ad server (GAM or FreeWheel). |
 | `transition_order` | Transition an order to a new state (e.g., draft→approved→delivering). |
