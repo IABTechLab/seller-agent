@@ -587,7 +587,7 @@ class TestSessionBuyerIsVerified:
 
         captured = {}
 
-        async def fake_create_session(buyer_context):
+        async def fake_create_session(buyer_context, owner_key_id=None):
             captured["context"] = buyer_context
             return {"session_id": "s-1"}
 

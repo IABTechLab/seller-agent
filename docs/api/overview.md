@@ -72,7 +72,7 @@ quote returns `pricing_verified: false` by design. See
 | Method | Path | Summary |
 |--------|------|---------|
 | POST | `/sessions` | Create a new buyer conversation session |
-| GET | `/sessions` | List sessions, optionally filtered by buyer identity or status |
+| GET | `/sessions` | List your own sessions (API key required); operators see all and can filter by buyer |
 | GET | `/sessions/{session_id}` | Get session details and conversation history |
 | POST | `/sessions/{session_id}/messages` | Send a message within a session and get a response |
 | POST | `/sessions/{session_id}/close` | Close a session |

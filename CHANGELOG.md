@@ -172,6 +172,15 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   `POST /sessions` now sets the buyer tier with `_verified_buyer_context`,
   so identity given only in the request body can browse but not book.
   CLI `chat` takes `--agency`, `--advertiser` and `--seat`.
+- **Chat sessions belong to the API key that opened them.** Anyone could
+  list every session (`GET /sessions`), read it, post into it or close it
+  without a key, so anyone could have booked deals as that buyer now that
+  chat books real ones. Only the opening key or an operator key can now use
+  such a session; anyone else gets 404. `GET /sessions` requires a key and
+  returns the caller's own sessions (operators see all). Closing an unknown
+  session returns 404 instead of 200. **Client change:** send the key on
+  every session call, not only on `POST /sessions`. Sessions opened without
+  a key still work without one; they can browse but not book.
 - **MCP `create_package` packages are visible to buyers.** They were
   stored as `DRAFT` with no placements, so `list_packages` and the media
   kit never showed them. They are now created `ACTIVE`, as
