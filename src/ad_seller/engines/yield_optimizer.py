@@ -13,6 +13,7 @@ from typing import Any, Optional
 
 from ..config import get_settings
 from ..models.buyer_identity import AccessTier, BuyerContext
+from ..models.currency import format_price, seller_currency
 from ..models.flow_state import ProposalEvaluation
 
 
@@ -358,7 +359,9 @@ class YieldOptimizer:
         # Price counter
         if not evaluation.price_acceptable:
             counter_terms["price"] = evaluation.recommended_price
-            rationale_parts.append(f"Increase price to ${evaluation.recommended_price:.2f} CPM")
+            rationale_parts.append(
+                f"Increase price to {format_price(evaluation.recommended_price, seller_currency())} CPM"
+            )
 
         # Volume counter
         if evaluation.requested_impressions > evaluation.available_impressions:

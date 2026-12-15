@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from .audience_capabilities import AudienceCapabilities
 from .core import PricingModel
+from .currency import seller_currency
 from .pricing_type import PricingType
 
 # Migration log for legacy `audience_segment_ids` -> `audience_capabilities`
@@ -51,6 +52,36 @@ class PackageStatus(str, Enum):
     DRAFT = "draft"
     ACTIVE = "active"
     ARCHIVED = "archived"
+
+
+def default_ad_formats(inventory_type: str) -> list[str]:
+    """Default ad formats for an inventory type."""
+    return {
+        "display": ["banner"],
+        "video": ["video"],
+        "ctv": ["video"],
+        "mobile_app": ["banner", "video"],
+        "native": ["native"],
+        "linear_tv": ["video"],
+        "linear": ["video"],
+        "digital_video": ["video"],
+        "audio": ["audio"],
+    }.get(inventory_type, ["banner"])
+
+
+def default_device_types(inventory_type: str) -> list[int]:
+    """Default AdCOM device types for an inventory type."""
+    return {
+        "display": [2, 4, 5],
+        "video": [2, 4, 5],
+        "ctv": [3, 7],
+        "mobile_app": [4, 5],
+        "native": [2, 4, 5],
+        "linear_tv": [3, 7],
+        "linear": [3, 7],
+        "digital_video": [2, 4, 5],
+        "audio": [2, 4, 5, 6],
+    }.get(inventory_type, [2])
 
 
 class PackagePlacement(BaseModel):
@@ -103,7 +134,7 @@ class Package(BaseModel):
     base_price: Optional[float] = None
     floor_price: Optional[float] = None
     rate_type: PricingModel = PricingModel.CPM
-    currency: str = "USD"  # ISO 4217
+    currency: str = Field(default_factory=seller_currency)  # ISO 4217
 
     # Human-readable tags for search/display (NOT taxonomy replacements)
     tags: list[str] = Field(default_factory=list)  # ["premium", "sports", "live events"]
@@ -251,7 +282,7 @@ class AuthenticatedPackageView(PublicPackageView):
     """
 
     exact_price: float
-    currency: str = "USD"
+    currency: str = Field(default_factory=seller_currency)
     placements: list[PackagePlacement] = Field(default_factory=list)
     audience_capabilities: AudienceCapabilities = Field(default_factory=AudienceCapabilities)
     negotiation_enabled: bool = False
