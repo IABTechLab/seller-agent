@@ -18,6 +18,15 @@ logger = logging.getLogger(__name__)
 _ENV_FILE = find_dotenv(usecwd=True)
 
 
+# Approval gates that APPROVAL_REQUIRED_FLOWS can turn on: each name here is
+# read by the code that holds that flow for approval. A name missing from
+# this map would be accepted and switch nothing on, so the operator tools
+# reject it; add a name here in the same change that starts reading it.
+APPROVAL_FLOWS: dict[str, str] = {
+    "proposal_decision": "a proposal's accept/counter decision (proposal and negotiation flows)",
+}
+
+
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
 
@@ -48,11 +57,11 @@ class Settings(BaseSettings):
     # LLM Configuration
     # Supported providers: anthropic (default), openai, gemini, bedrock
     # Set DEFAULT_LLM_MODEL to switch provider, e.g.:
-    #   anthropic/claude-sonnet-4-5-20250929  (requires ANTHROPIC_API_KEY)
+    #   anthropic/claude-sonnet-5-5  (requires ANTHROPIC_API_KEY)
     #   openai/gpt-4o                          (requires OPENAI_API_KEY)
     #   gemini/gemini-2.5-flash                (requires GOOGLE_API_KEY)
     #   bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0 (requires AWS creds)
-    default_llm_model: str = "anthropic/claude-sonnet-4-5-20250929"
+    default_llm_model: str = "anthropic/claude-sonnet-5-5"
     manager_llm_model: str = "anthropic/claude-opus-4-8"
     llm_temperature: float = 0.3
     llm_max_tokens: int = 4096
@@ -232,7 +241,7 @@ class Settings(BaseSettings):
     approval_gate_enabled: bool = False  # Default off, opt-in
     approval_timeout_hours: int = 24
     approval_required_flows: str = (
-        ""  # Comma-separated gate names: "proposal_decision,deal_registration"
+        ""  # Comma-separated gate names from APPROVAL_FLOWS, e.g. "proposal_decision"
     )
     # Mandatory (threshold-driven) approval gate. When > 0, any proposal whose
     # gross deal value (CPM x impressions / 1000) is >= this amount ALWAYS
@@ -284,6 +293,13 @@ class Settings(BaseSettings):
             or os.environ.get("CHROMA_OPENAI_API_KEY")
             or os.environ.get("BEDROCK_AGENTCORE_MEMORY_ID")
         )
+
+    @field_validator("default_currency", mode="before")
+    @classmethod
+    def _validate_default_currency(cls, value: object) -> str:
+        from ..models.currency import normalize_currency_code
+
+        return normalize_currency_code(value)
 
     @field_validator("seller_domain", mode="before")
     @classmethod

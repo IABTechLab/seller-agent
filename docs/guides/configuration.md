@@ -100,7 +100,7 @@ ad-seller freewheel-login --provider bc
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `DEFAULT_LLM_MODEL` | `str` | `"anthropic/claude-sonnet-4-5-20250929"` | Model for specialist agents (pricing, negotiation, etc.) |
+| `DEFAULT_LLM_MODEL` | `str` | `"anthropic/claude-sonnet-5-5"` | Model for specialist agents (pricing, negotiation, etc.) |
 | `MANAGER_LLM_MODEL` | `str` | `"anthropic/claude-opus-4-8"` | Model for manager/orchestrator agents |
 | `LLM_TEMPERATURE` | `float` | `0.3` | LLM temperature (lower = more deterministic) |
 | `LLM_MAX_TOKENS` | `int` | `4096` | Maximum tokens per LLM response |
@@ -113,7 +113,7 @@ The seller agent uses CrewAI's native provider integrations via `provider/model-
 
 | Provider | Model Format | API Key Variable | Install Extra |
 |----------|-------------|-----------------|---------------|
-| **Anthropic** (default) | `anthropic/claude-sonnet-4-5-20250929` | `ANTHROPIC_API_KEY` | `crewai[anthropic]` |
+| **Anthropic** (default) | `anthropic/claude-sonnet-5-5` | `ANTHROPIC_API_KEY` | `crewai[anthropic]` |
 | **OpenAI** | `openai/gpt-4o` | `OPENAI_API_KEY` | `crewai[openai]` |
 | **Google Gemini** | `gemini/gemini-2.5-flash` | `GOOGLE_API_KEY` | `crewai[gemini]` |
 | **Azure OpenAI** | `azure/my-deployment` | `AZURE_API_KEY`, `AZURE_API_BASE` | `crewai[azure]` |
@@ -179,9 +179,28 @@ MANAGER_LLM_MODEL=llama3
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `DEFAULT_CURRENCY` | `str` | `"USD"` | Default currency for pricing |
+| `DEFAULT_CURRENCY` | `str` | `"USD"` | The seller's pricing currency, as an ISO 4217 alpha-3 code (case-insensitive). See [Pricing currency](#pricing-currency) |
 | `MIN_DEAL_VALUE` | `float` | `1000.0` | Minimum deal value |
 | `DEFAULT_PRICE_FLOOR_CPM` | `float` | `10.0` | Global default price floor (CPM) |
+
+### Pricing currency
+
+The seller prices in one currency, set by `DEFAULT_CURRENCY`. Products, packages, rate card entries, pricing, quotes and negotiation rounds are all labelled with it. Amounts are never converted between currencies:
+
+- A rate card entry in another currency is rejected (HTTP 422 on `PUT /api/v1/rate-card`, an error result from the MCP `update_rate_card` tool). An entry with no `currency` takes the seller currency.
+- A catalog row (CSV `currency` column) in another currency, or with an invalid code, is left out of the catalog and logged as an error.
+- A buyer `target_cpm` on `POST /api/v1/quotes`, or a `buyer_price` on `POST /api/v1/negotiations/messages`, in another currency is rejected with HTTP 400 `unsupported_capability` (`capability: "currency:<code>"`).
+- A `DEFAULT_CURRENCY` that isn't three letters (for example `EURO`) stops the seller at startup. The code is not checked against the ISO 4217 list, so use a real one.
+
+Deals booked from a quote, a template or a curator are priced and stored in the seller currency, their OpenRTB `bidfloorcur` is that currency, and price text in rationales, counter-offers and errors uses it (`$12.50` for USD, `12.50 GBP` otherwise). A deal's currency is fixed when it is booked:
+
+- DSP exports (`GET /api/v1/deals/export`, all formats; `generic` adds a `currency` key to each deal) and the IAB Deals API push label each deal with its own stored currency. Deals stored before deals carried a currency are reported as USD, the only currency they could have been priced in.
+- A migrated deal keeps the old deal's currency when it keeps the old price; a new `max_cpm` is in the seller currency.
+- A push or an SSP distribution of a stored deal uses that deal's currency. With an explicit `price` (push) or `cpm` (SSP), or with no stored deal, it uses the seller currency. Deals created by the activation flow are sent to the SSP in their own currency. The Index Exchange connector sends no currency with the deal, so its floor is read in whatever currency the Index Exchange account uses.
+
+The bundled sample catalogs in `data/csv/samples/` are priced in USD. With any other `DEFAULT_CURRENCY` every sample row is left out, so the catalog is empty and the only sign is one error log per row. Use your own catalog, with a `currency` column in the seller currency or left blank.
+
+Changing `DEFAULT_CURRENCY` does not relabel stored records. Re-enter the rate card and re-sync inventory in the new currency; stored rate card entries in the old currency are ignored.
 
 ## Yield Optimization
 
@@ -219,7 +238,7 @@ MANAGER_LLM_MODEL=llama3
 |----------|------|---------|-------------|
 | `APPROVAL_GATE_ENABLED` | `bool` | `false` | Enable approval gates |
 | `APPROVAL_TIMEOUT_HOURS` | `int` | `24` | Hours before a pending approval expires |
-| `APPROVAL_REQUIRED_FLOWS` | `str` | `""` | Comma-separated gate names requiring approval (e.g., `"proposal_decision,deal_registration"`) |
+| `APPROVAL_REQUIRED_FLOWS` | `str` | `""` | Comma-separated gate names requiring approval. Known: `proposal_decision` (see `APPROVAL_FLOWS` in `config/settings.py`; `set_approval_gates` rejects other names) |
 
 ## Session Configuration
 
@@ -295,7 +314,7 @@ GAM_API_VERSION=v202505
 # =============================================================================
 # LLM
 # =============================================================================
-DEFAULT_LLM_MODEL=anthropic/claude-sonnet-4-5-20250929
+DEFAULT_LLM_MODEL=anthropic/claude-sonnet-5-5
 MANAGER_LLM_MODEL=anthropic/claude-opus-4-8
 LLM_TEMPERATURE=0.3
 LLM_MAX_TOKENS=4096

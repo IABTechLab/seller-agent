@@ -6,7 +6,7 @@
 Members of `ad_seller.events.models.EventType`, the canonical set of
 event types published on the event bus.
 
-**Total: 22 event types**
+**Total: 24 event types**
 
 | Name | Value |
 | --- | --- |
@@ -14,7 +14,9 @@ event types published on the event bus.
 | `APPROVAL_GRANTED` | `approval.granted` |
 | `APPROVAL_REQUESTED` | `approval.requested` |
 | `APPROVAL_TIMED_OUT` | `approval.timed_out` |
+| `DEAL_CANCELLED` | `deal.cancelled` |
 | `DEAL_CREATED` | `deal.created` |
+| `DEAL_MAKEGOOD_REQUESTED` | `deal.makegood_requested` |
 | `DEAL_REGISTERED` | `deal.registered` |
 | `DEAL_SYNCED` | `deal.synced` |
 | `EXECUTION_COMPLETED` | `execution.completed` |
