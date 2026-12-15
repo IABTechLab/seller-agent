@@ -12,15 +12,19 @@ carries the quote into its negotiation, so the buyer's later accept is
 indexed without naming the quote again.
 """
 
+import logging
 import os
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from fastapi import HTTPException
+from httpx import ASGITransport
 
 os.environ.setdefault("ANTHROPIC_API_KEY", "test-key-for-unit-tests")
 
+from ad_seller.interfaces.api.main import _get_optional_api_key_record, app  # noqa: E402
 from ad_seller.models.buyer_identity import BuyerIdentity  # noqa: E402
 from ad_seller.services import deal_service, negotiation_service  # noqa: E402
 
@@ -178,13 +182,25 @@ def storage():
     return s
 
 
-async def _submit(storage, request, flow, context=None):
+@pytest.fixture
+def client():
+    """The buyer that owns the quote, over HTTP with its API key."""
+    app.dependency_overrides[_get_optional_api_key_record] = lambda: MagicMock(
+        identity=BuyerIdentity(
+            seat_id="seat-1", agency_id="agency-test-1", advertiser_id="adv-test-1"
+        )
+    )
+    yield httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    app.dependency_overrides.clear()
+
+
+async def _submit(storage, request, flow, context=None, catalog=None):
     with (
         patch("ad_seller.flows.ProposalHandlingFlow", return_value=flow),
         patch("ad_seller.storage.factory.get_storage", return_value=storage),
     ):
         return await negotiation_service.submit_proposal(
-            request, context or _buyer_context(), _catalog()
+            request, context or _buyer_context(), catalog or _catalog()
         )
 
 
@@ -238,6 +254,99 @@ class TestOutrightAcceptBooksTheAcceptedPrice:
     async def test_the_proposal_record_keeps_its_quote(self, storage):
         result = await _submit(storage, _proposal(), _flow())
         assert storage._store[f"proposal:{result['proposal_id']}"]["quote_id"] == QUOTE_ID
+
+    async def test_a_product_missing_from_the_catalog_is_still_indexed(self, storage, caplog):
+        """The accepted price is recorded, not silently dropped."""
+        empty = {"products": {}, "inventory_types": []}
+        with caplog.at_level(logging.WARNING, logger=negotiation_service.__name__):
+            result = await _submit(storage, _proposal(price=24.0), _flow(), catalog=empty)
+
+        assert storage._store[f"negotiation_by_quote:{QUOTE_ID}"] == result["proposal_id"]
+        assert storage._store[f"negotiation:{result['proposal_id']}"]["floor_price"] == 24.0
+        assert f"{PRODUCT_ID} of accepted proposal" in caplog.text
+        deal = await _book(storage)
+        assert deal["pricing"]["final_cpm"] == 24.0
+
+    async def test_the_record_names_the_sellers_currency(self, storage):
+        with patch.object(negotiation_service, "seller_currency", return_value="GBP"):
+            result = await _submit(storage, _proposal(price=24.0), _flow())
+
+        accepted = storage._store[f"negotiation:{result['proposal_id']}"]["rounds"][0]
+        assert "24.00 GBP" in accepted["rationale"]
+        assert "$" not in accepted["rationale"] + accepted["buyer_rationale"]
+
+    async def test_over_the_wire(self, client, storage):
+        """``POST /proposals`` naming the quote, then ``POST /api/v1/deals``."""
+        with (
+            patch("ad_seller.flows.ProposalHandlingFlow", return_value=_flow()),
+            patch("ad_seller.storage.factory.get_storage", return_value=storage),
+            patch(
+                "ad_seller.interfaces.api.deps.get_product_catalog",
+                AsyncMock(return_value=_catalog()),
+            ),
+            patch("ad_seller.events.helpers.emit_event", new_callable=AsyncMock),
+        ):
+            async with client as c:
+                proposed = await c.post(
+                    "/proposals",
+                    json={
+                        "product_id": PRODUCT_ID,
+                        "deal_type": "preferred_deal",
+                        "price": 24.0,
+                        "impressions": 1_000_000,
+                        "start_date": "2026-08-01",
+                        "end_date": "2026-08-31",
+                        "quote_id": QUOTE_ID,
+                    },
+                )
+                assert proposed.status_code == 200, proposed.text
+                assert proposed.json()["status"] == "accepted"
+                booked = await c.post(
+                    "/api/v1/deals",
+                    json={"idempotency_key": "idem-accepted", "quote_id": QUOTE_ID},
+                )
+
+        assert booked.status_code == 200, booked.text
+        final_cpm = booked.json()["deal"]["pricing"]["final_cpm"]
+        assert final_cpm == {"amount_micros": 24_000_000, "currency": "USD"}
+
+
+class TestTheAcceptedRecordIsFinal:
+    async def test_countering_it_is_refused(self, storage):
+        result = await _submit(storage, _proposal(price=24.0), _flow())
+        proposal_id = result["proposal_id"]
+
+        with patch("ad_seller.storage.factory.get_storage", return_value=storage):
+            with pytest.raises(HTTPException) as exc:
+                await negotiation_service.counter_proposal(
+                    proposal_id, buyer_price=21.0, buyer_context=_buyer_context()
+                )
+
+        assert exc.value.status_code == 400
+        assert "accepted" in str(exc.value.detail)
+        deal = await _book(storage)
+        assert deal["pricing"]["final_cpm"] == 24.0
+
+    async def test_a_later_accept_on_the_same_quote_takes_precedence(self, storage):
+        """The quote books at the most recent accepted price, and the first
+        record stays as it was."""
+        first = await _submit(storage, _proposal(price=24.0), _flow())
+        second = await _submit(
+            storage,
+            _proposal(price=22.0),
+            _flow(status="counter_pending", recommendation="counter", history=_counter_history()),
+        )
+        assert storage._store[f"negotiation_by_quote:{QUOTE_ID}"] == first["proposal_id"]
+
+        with patch("ad_seller.storage.factory.get_storage", return_value=storage):
+            await negotiation_service.apply_terminal_action(second["proposal_id"], "accept")
+
+        assert storage._store[f"negotiation_by_quote:{QUOTE_ID}"] == second["proposal_id"]
+        deal = await _book(storage)
+        assert deal["pricing"]["final_cpm"] == 26.0
+        untouched = storage._store[f"negotiation:{first['proposal_id']}"]
+        assert untouched["status"] == "accepted"
+        assert untouched["rounds"][-1]["seller_price"] == 24.0
 
 
 class TestCounteredProposalCarriesTheQuote:

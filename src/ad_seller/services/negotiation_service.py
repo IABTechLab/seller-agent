@@ -218,6 +218,10 @@ async def _record_accepted_proposal(
     Nothing is recorded when the accepted price is not below the quoted one:
     the quote already books at its own price, and a buyer's number must
     never raise what the quote strikes.
+
+    A missing ``product`` doesn't stop the record: the accepted price is what
+    booking strikes, and the product only sets the record's base and floor
+    prices. Both then start from the accepted price, with a warning.
     """
     from ..models.negotiation import NegotiationAction, NegotiationRound
     from .catalog_service import serialize_product
@@ -228,7 +232,17 @@ async def _record_accepted_proposal(
     if isinstance(quoted_cpm, (int, float)) and request.price >= quoted_cpm:
         return
 
-    base_price, floor_price = await resolve_negotiation_anchor(serialize_product(product))
+    if product is not None:
+        base_price, floor_price = await resolve_negotiation_anchor(serialize_product(product))
+    else:
+        logger.warning(
+            "Product %s of accepted proposal %s is not in the catalog; recording the accepted "
+            "price on quote %s without the product's base and floor prices",
+            request.product_id,
+            proposal_id,
+            quote_id,
+        )
+        base_price = floor_price = request.price
     history = build_negotiation_engine().start_negotiation(
         proposal_id=proposal_id,
         product_id=request.product_id,
@@ -237,7 +251,7 @@ async def _record_accepted_proposal(
         floor_price=floor_price,
     )
     history.quote_id = quote_id
-    rationale = f"Proposal accepted at ${request.price:.2f} CPM."
+    rationale = f"Proposal accepted at {format_price(request.price, seller_currency())} CPM."
     history.rounds.append(
         NegotiationRound(
             round_number=1,
@@ -349,7 +363,7 @@ async def submit_proposal(
         if quote_id and not flow_history.get("quote_id"):
             flow_history["quote_id"] = quote_id
         await _persist_negotiation(storage, proposal_id, flow_history)
-    elif quote_id and result.get("status") == "accepted" and product is not None:
+    elif quote_id and result.get("status") == "accepted":
         await _record_accepted_proposal(
             storage, proposal_id, quote_id, request, buyer_context, product
         )
