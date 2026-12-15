@@ -28,6 +28,7 @@ from ..events.helpers import emit_event
 from ..events.models import EventType
 from ..llm import MissingApiKeyError
 from ..models.buyer_identity import BuyerContext
+from ..models.currency import format_price, seller_currency
 from ..models.flow_state import (
     ExecutionStatus,
     ProposalEvaluation,
@@ -838,9 +839,7 @@ class ProposalHandlingFlow(Flow[ProposalState]):
                 # The volume note discloses nothing (availability is the
                 # truthful subject of the counter), so it goes on BOTH
                 # rationales; the agreed price is the buyer's own offer.
-                agreeable = (
-                    f"Price ${round_result.seller_price:.2f} CPM is agreeable. {volume_note}"
-                )
+                agreeable = f"Price {format_price(round_result.seller_price, seller_currency())} CPM is agreeable. {volume_note}"
                 round_result = round_result.model_copy(
                     update={
                         "action": NegotiationAction.COUNTER,

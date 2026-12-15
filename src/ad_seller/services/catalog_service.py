@@ -329,6 +329,29 @@ def infer_deal_types(inv_type: str) -> list[DealType]:
     }.get(inv_type, [DealType.PREFERRED_DEAL])
 
 
+def items_in_seller_currency(items: list[Any]) -> list[Any]:
+    """Inventory items whose declared currency is the seller's.
+
+    An item that declares no currency is kept and priced in the seller
+    currency. An item declaring another currency, or an invalid code, is
+    left out of the catalog and logged, so its price is never published
+    under the wrong currency.
+    """
+    from ..models.currency import ensure_seller_currency
+
+    kept = []
+    for item in items:
+        declared = (getattr(item, "raw", {}) or {}).get("currency")
+        if declared:
+            try:
+                ensure_seller_currency(declared)
+            except ValueError as exc:
+                logger.error("Inventory item %s left out of the catalog: %s", item.id, exc)
+                continue
+        kept.append(item)
+    return kept
+
+
 def product_from_inventory_item(item: Any) -> Any:
     """Build a ``ProductDefinition`` from an ad server inventory item.
 
@@ -429,7 +452,7 @@ def build_csv_product_catalog() -> dict[str, Any]:
         return build_static_product_catalog()
 
     products: dict[str, Any] = {}
-    for item in items:
+    for item in items_in_seller_currency(items):
         product_def = product_from_inventory_item(item)
         products[product_def.product_id] = product_def
 
