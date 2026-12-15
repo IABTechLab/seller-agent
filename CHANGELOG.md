@@ -34,6 +34,27 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Changed
 
+- **Breaking for consumers of `openrtb_params.at`:** OpenRTB `at` follows the
+  deal type everywhere (#158). PG and PD deals are fixed price (`at=3`,
+  `bidfloor` is the deal price) and PA deals are first-price auctions
+  (`at=1`, `bidfloor` is the floor). Quote booking previously emitted the
+  reverse. One builder now serves quote booking, proposal deal generation, the
+  Deals API push and AgentCore direct deals, so `wseat` and `wadomain` are
+  always present (empty means unrestricted) and PG deals carry
+  `ext.guaranteed` and `ext.impressions`. Stored deals are not rewritten:
+  `GET /api/v1/deals/{deal_id}` and the generic DSP export report the `at`
+  their deal type implies, so a stored PA deal that said `at=3` now reads
+  back `at=1`. The push rejects an unknown deal type with 422
+  `invalid_deal_type`.
+- Template and migrated deals carry `guaranteed` and OpenRTB `openrtb_params`
+  (#182). `POST /api/v1/deals/from-template` and the MCP
+  `create_deal_from_template` tool return both, and they are stored with the
+  deal. PG deals report `terms.guaranteed: true`. A migrated deal's parameters
+  are rebuilt from its new type, price, currency, impressions and seats.
+  Template and migrated deals stored before this release get both derived from
+  their deal type and price on `GET /api/v1/deals/{deal_id}` and in the generic
+  DSP export, without rewriting storage. A flat deal's `buyer_seat_ids` are
+  its `wseat`, as in the Deals API push.
 - Change requests now check commercial terms against the deal itself:
   - A field must match its change type: flight dates only on a
     `flight_dates` change, impressions on `impressions`, price on
