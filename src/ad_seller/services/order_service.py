@@ -310,11 +310,12 @@ async def get_order_audit(
 # =============================================================================
 
 
-async def create_change_request(request: Any) -> dict[str, Any]:
+async def create_change_request(request: Any, api_key_record: Any) -> dict[str, Any]:
     """Submit a change request for an existing order.
 
-    Validates the change against the current order state, classifies
-    severity, and routes to approval if needed.
+    Only the seller's operator or the buyer that booked the deal may file
+    one, as for a cancellation. Validates the change against the current
+    order state, classifies severity, and routes to approval if needed.
     """
     from ..models.change_request import (
         ChangeRequest,
@@ -326,7 +327,9 @@ async def create_change_request(request: Any) -> dict[str, Any]:
         validate_change_request,
     )
     from ..storage.factory import get_storage
+    from .deal_lifecycle_service import _authorize, _require_key
 
+    _require_key(api_key_record)
     storage = await get_storage()
 
     # Validate change_type
@@ -365,10 +368,11 @@ async def create_change_request(request: Any) -> dict[str, Any]:
         )
 
     from . import deal_service
-    from .change_request_terms import ensure_deal_open, normalize_diffs
+    from .change_request_terms import ensure_deal_open, ensure_not_below_floor, normalize_diffs
 
     # A non-empty deal_id on the order must still resolve.
     deal = await deal_service.get_deal(deal_id)
+    _authorize(deal, api_key_record)
 
     ensure_deal_open(deal)
 
@@ -382,6 +386,9 @@ async def create_change_request(request: Any) -> dict[str, Any]:
         request.proposed_values,
         deal,
     )
+    for diff in diffs:
+        if diff.field == "final_cpm":
+            await ensure_not_below_floor(deal, diff.new_value)
 
     # Classify severity
     severity = classify_severity(change_type, diffs)
@@ -519,15 +526,17 @@ async def review_change_request(
     return cr
 
 
-async def apply_change_request(cr_id: str) -> dict[str, Any]:
+async def apply_change_request(cr_id: str, api_key_record: Any) -> dict[str, Any]:
     """Apply an approved change request to its deal and order.
 
     Commercial diffs (flight dates, impressions, price) are written to the
-    deal, provided it still has the values the request was made against; a
-    cancellation request cancels the deal. Proposed values are kept on the
-    order's metadata as before. The change request is marked applied last,
-    and a retry after the deal was already written finishes the order and
-    request without writing the deal again.
+    deal, provided it still has the values the request was made against and
+    a new price is not below the floor. A cancellation request cancels the
+    deal through ``deal_lifecycle_service.cancel_deal``, on the request's
+    ``effective_date`` or the day it is applied. Proposed values are kept on
+    the order's metadata as before. The change request is marked applied
+    last, and a retry after the deal was already written finishes the order
+    and request without writing the deal again.
     """
     from ..models.change_request import ChangeRequestStatus, ChangeType
     from ..storage.factory import get_storage
@@ -563,7 +572,12 @@ async def apply_change_request(cr_id: str) -> dict[str, Any]:
         )
 
     from . import deal_service
-    from .change_request_terms import apply_diffs, ensure_deal_open, stale_fields
+    from .change_request_terms import (
+        apply_diffs,
+        ensure_deal_open,
+        ensure_not_below_floor,
+        stale_fields,
+    )
 
     deal_id: str = cr.get("deal_id") or order.get("deal_id") or ""
     if not deal_id:
@@ -580,8 +594,10 @@ async def apply_change_request(cr_id: str) -> dict[str, Any]:
         ),
         None,
     )
+    cancelling = cr.get("change_type") == ChangeType.CANCELLATION.value
     if written is None:
-        ensure_deal_open(deal)
+        if not (cancelling and deal.get("status") == "cancelled"):
+            ensure_deal_open(deal)
         stale = stale_fields(deal, cr.get("diffs", []))
         if stale:
             raise HTTPException(
@@ -591,6 +607,24 @@ async def apply_change_request(cr_id: str) -> dict[str, Any]:
                     "message": f"The deal's {', '.join(stale)} changed after this request was made.",
                 },
             )
+        for diff in cr.get("diffs", []):
+            if diff.get("field") == "final_cpm":
+                await ensure_not_below_floor(deal, diff.get("new_value"))
+
+    now = datetime.utcnow().isoformat() + "Z"
+    if written is not None:
+        applied = written.get("changes", [])
+    elif cancelling:
+        applied = await _cancel_for_change_request(storage, deal, cr, api_key_record, now)
+        order = await storage.get_order(order_id) or order
+    else:
+        applied = apply_diffs(deal, cr.get("diffs", []))
+        if applied:
+            deal.setdefault("change_history", []).append(
+                {"change_request_id": cr_id, "changes": applied, "applied_at": now}
+            )
+            deal["updated_at"] = now
+            await storage.set_deal(deal_id, deal)
 
     # Apply proposed values to order metadata
     proposed = cr.get("proposed_values", {})
@@ -604,23 +638,6 @@ async def apply_change_request(cr_id: str) -> dict[str, Any]:
         new_val = diff.get("new_value")
         if field and new_val is not None:
             order_meta[f"_changed_{field}"] = new_val
-
-    now = datetime.utcnow().isoformat() + "Z"
-    if written is not None:
-        applied = written.get("changes", [])
-    else:
-        applied = apply_diffs(deal, cr.get("diffs", []))
-        if cr.get("change_type") == ChangeType.CANCELLATION.value:
-            deal["status"] = "cancelled"
-            deal["cancelled_at"] = now
-            deal["cancel_reason"] = cr.get("reason") or "Cancelled by change request"
-            applied.append({"field": "status", "old_value": None, "new_value": "cancelled"})
-        if applied:
-            deal.setdefault("change_history", []).append(
-                {"change_request_id": cr_id, "changes": applied, "applied_at": now}
-            )
-            deal["updated_at"] = now
-            await storage.set_deal(deal_id, deal)
 
     await storage.set_order(order_id, order)
 
@@ -637,3 +654,42 @@ async def apply_change_request(cr_id: str) -> dict[str, Any]:
         "deal_id": deal_id,
         "deal_changes": applied,
     }
+
+
+async def _cancel_for_change_request(
+    storage: Any,
+    deal: dict[str, Any],
+    cr: dict[str, Any],
+    api_key_record: Any,
+    now: str,
+) -> list[dict[str, Any]]:
+    """Cancel the deal for an approved cancellation request and record it on the deal."""
+    from ..interfaces.api.schemas import DealCancellationRequest
+    from . import deal_lifecycle_service
+    from .change_request_terms import cancellation_effective_date, current_value
+
+    cr_id = cr["change_request_id"]
+    deal_id = deal["deal_id"]
+    before = {"status": deal.get("status"), "flight_end": current_value(deal, "flight_end")}
+    result = await deal_lifecycle_service.cancel_deal(
+        deal_id,
+        DealCancellationRequest(
+            cancel_pct=1.0,
+            reason=(cr.get("reason") or "").strip()[:1000] or f"Change request {cr_id}",
+            effective_date=cancellation_effective_date(cr.get("proposed_values")),
+            idempotency_key=f"change-request:{cr_id}",
+        ),
+        api_key_record,
+    )
+    applied = [
+        {"field": field, "old_value": before[field], "new_value": result[field]}
+        for field in ("status", "flight_end")
+        if result[field] != before[field]
+    ]
+    cancelled = await storage.get_deal(deal_id) or deal
+    cancelled.setdefault("change_history", []).append(
+        {"change_request_id": cr_id, "changes": applied, "applied_at": now}
+    )
+    cancelled["updated_at"] = now
+    await storage.set_deal(deal_id, cancelled)
+    return applied

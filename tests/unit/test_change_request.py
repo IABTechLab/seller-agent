@@ -4,7 +4,7 @@
 """Unit tests for Change Request Management."""
 
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -25,6 +25,7 @@ from httpx import ASGITransport  # noqa: E402
 
 from ad_seller.interfaces.api import deps as api_deps  # noqa: E402
 from ad_seller.interfaces.api.main import _get_optional_api_key_record, app  # noqa: E402
+from ad_seller.models.api_key import ApiKeyRole  # noqa: E402
 from ad_seller.models.change_request import (  # noqa: E402
     ChangeRequest,
     ChangeSeverity,
@@ -33,6 +34,8 @@ from ad_seller.models.change_request import (  # noqa: E402
     classify_severity,
     validate_change_request,
 )
+
+OPERATOR = SimpleNamespace(role=ApiKeyRole.OPERATOR)
 
 # =============================================================================
 # Fixtures
@@ -79,10 +82,10 @@ def mock_storage():
 
 @pytest.fixture
 def client(mock_storage):
-    app.dependency_overrides[_get_optional_api_key_record] = lambda: None
+    app.dependency_overrides[_get_optional_api_key_record] = lambda: OPERATOR
     # CR review/apply are operator-gated; these tests exercise the CR
     # lifecycle, not auth (covered in test_operator_auth.py).
-    app.dependency_overrides[api_deps._require_operator_api_key_record] = lambda: None
+    app.dependency_overrides[api_deps._require_operator_api_key_record] = lambda: OPERATOR
     transport = ASGITransport(app=app)
     c = httpx.AsyncClient(transport=transport, base_url="http://test")
     yield c
@@ -417,11 +420,11 @@ class TestChangeRequestIdempotency:
 
         assert resp.status_code == 200
         mock_storage.set.assert_any_await(
-            "idempotency:change-request:ORD-TEST001:idem-ttl-1",
+            "idempotency:change-request:ORD-TEST001:operator:idem-ttl-1",
             {
                 "change_request_id": resp.json()["change_request_id"],
                 "payload_hash": mock_storage._store[
-                    "idempotency:change-request:ORD-TEST001:idem-ttl-1"
+                    "idempotency:change-request:ORD-TEST001:operator:idem-ttl-1"
                 ]["payload_hash"],
             },
             ttl=86400,

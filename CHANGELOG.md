@@ -139,6 +139,19 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- Change requests follow the deal lifecycle (#201). `POST /api/v1/change-requests`
+  now needs an API key, and only the operator or the buyer that booked the
+  deal may file one (401 without a key, 403 `buyer_mismatch` otherwise), as
+  for a cancellation. Idempotency keys are scoped per caller. An approved
+  `cancellation` request now cancels through the same path as
+  `POST /api/v1/deals/{deal_id}/cancel`: it records a cancellation,
+  publishes `deal.cancelled` and enforces the notice window, and it may carry
+  `proposed_values.effective_date`. A `pricing` request below the deal's
+  floor is refused with 422 `below_floor_price`, on create and again on
+  apply. **Upgrade note:** callers that filed change requests without a key
+  must now send one, and a replay of a request filed before the upgrade
+  creates a new request.
+
 - Deal export, push and migration now read every stored deal's price
   (#135). Curated deals (stored as flat `total_cpm`) were exported at 0
   in the TTD, Amazon, Xandr and DV360 formats, pushed to buyers as a $0
