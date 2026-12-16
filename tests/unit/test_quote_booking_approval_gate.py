@@ -523,6 +523,14 @@ def _deals(storage):
 
 
 async def _bulk_rest(client, storage, settings):
+    from ad_seller.interfaces.api import deps
+    from ad_seller.models.api_key import ApiKeyRole
+
+    # Bulk is operator-only once the write-auth change lands; until then the
+    # route takes the optional key and this override is unused.
+    app.dependency_overrides[deps._require_operator_api_key_record] = lambda: SimpleNamespace(
+        key_id="k-operator", role=ApiKeyRole.OPERATOR, identity=BuyerIdentity()
+    )
     with (
         patch("ad_seller.storage.factory.get_storage", return_value=storage),
         patch("ad_seller.config.get_settings", return_value=settings),
