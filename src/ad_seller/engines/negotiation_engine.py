@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Optional
 
 from ..models.buyer_identity import AccessTier, BuyerContext
+from ..models.currency import format_price, seller_currency
 from ..models.negotiation import (
     STRATEGY_LIMITS,
     TIER_STRATEGY_MAP,
@@ -105,11 +106,11 @@ class NegotiationEngine:
         )
 
         logger.info(
-            "Negotiation started: %s | strategy=%s | base=$%.2f | floor=$%.2f",
+            "Negotiation started: %s | strategy=%s | base=%s | floor=%s",
             history.negotiation_id,
             strategy.value,
-            tier_adjusted_price,
-            floor_price,
+            format_price(tier_adjusted_price, seller_currency()),
+            format_price(floor_price, seller_currency()),
         )
         return history
 
@@ -166,7 +167,9 @@ class NegotiationEngine:
                 concession_pct=0.0,
                 cumulative_concession_pct=cumulative_concession,
                 rationale="Buyer price meets or exceeds seller target. Deal accepted.",
-                buyer_rationale=(f"We accept your offer of ${buyer_price:.2f} CPM."),
+                buyer_rationale=(
+                    f"We accept your offer of {format_price(buyer_price, seller_currency())} CPM."
+                ),
             )
 
         # 2. Reject nonpositive offers — not a valid price to negotiate.
@@ -182,10 +185,10 @@ class NegotiationEngine:
                 concession_pct=0.0,
                 cumulative_concession_pct=cumulative_concession,
                 rationale=(
-                    f"Buyer price ${buyer_price:.2f} is not a valid offer. Cannot negotiate."
+                    f"Buyer price {format_price(buyer_price, seller_currency())} is not a valid offer. Cannot negotiate."
                 ),
                 buyer_rationale=(
-                    f"An offer of ${buyer_price:.2f} is not a valid price, "
+                    f"An offer of {format_price(buyer_price, seller_currency())} is not a valid price, "
                     f"so we cannot negotiate on it."
                 ),
             )
@@ -236,11 +239,11 @@ class NegotiationEngine:
                 concession_pct=incremental,
                 cumulative_concession_pct=cumulative_concession + incremental,
                 rationale=(
-                    f"Final offer at our floor price ${floor_counter:.2f} CPM. We cannot go lower."
+                    f"Final offer at our floor price {format_price(floor_counter, seller_currency())} CPM. We cannot go lower."
                     if is_last_round
                     else (
-                        f"Buyer offer ${buyer_price:.2f} is below our floor. "
-                        f"Countering at the floor price ${floor_counter:.2f} CPM — "
+                        f"Buyer offer {format_price(buyer_price, seller_currency())} is below our floor. "
+                        f"Countering at the floor price {format_price(floor_counter, seller_currency())} CPM — "
                         f"the minimum viable price for this inventory "
                         f"(round {round_number}/{limits.max_rounds})."
                     )
@@ -250,11 +253,11 @@ class NegotiationEngine:
                 # structured seller_price carries the number without labeling
                 # it. No "floor", no "minimum", no round budget.
                 buyer_rationale=(
-                    f"We cannot accept ${buyer_price:.2f} CPM for this inventory, "
+                    f"We cannot accept {format_price(buyer_price, seller_currency())} CPM for this inventory, "
                     f"and we have moved as far as we can on price."
                     if is_last_round
                     else (
-                        f"We cannot accept ${buyer_price:.2f} CPM for this inventory. "
+                        f"We cannot accept {format_price(buyer_price, seller_currency())} CPM for this inventory. "
                         f"We have countered at a price that reflects its value."
                     )
                 ),
@@ -297,7 +300,9 @@ class NegotiationEngine:
                     concession_pct=incremental_concession,
                     cumulative_concession_pct=new_cumulative,
                     rationale="Buyer price is acceptable within concession limits.",
-                    buyer_rationale=(f"We accept your offer of ${buyer_price:.2f} CPM."),
+                    buyer_rationale=(
+                        f"We accept your offer of {format_price(buyer_price, seller_currency())} CPM."
+                    ),
                 )
 
             return NegotiationRound(
@@ -308,7 +313,7 @@ class NegotiationEngine:
                 concession_pct=final_concession - cumulative_concession,
                 cumulative_concession_pct=final_concession,
                 rationale=(
-                    f"Final offer at ${final_price:.2f} CPM. "
+                    f"Final offer at {format_price(final_price, seller_currency())} CPM. "
                     f"This represents our maximum concession of "
                     f"{limits.total_concession_cap * 100:.0f}%."
                 ),
@@ -326,7 +331,7 @@ class NegotiationEngine:
             concession_pct=incremental_concession,
             cumulative_concession_pct=new_cumulative,
             rationale=(
-                f"Counter at ${counter_price:.2f} CPM "
+                f"Counter at {format_price(counter_price, seller_currency())} CPM "
                 f"({history.strategy.value} strategy, "
                 f"round {round_number}/{limits.max_rounds})."
             ),
@@ -363,12 +368,12 @@ class NegotiationEngine:
         # COUNTER and FINAL_OFFER keep status as "active"
 
         logger.info(
-            "Negotiation %s round %d: %s | buyer=$%.2f seller=$%.2f | cumulative=%.1f%%",
+            "Negotiation %s round %d: %s | buyer=%s seller=%s | cumulative=%.1f%%",
             history.negotiation_id,
             negotiation_round.round_number,
             negotiation_round.action.value,
-            negotiation_round.buyer_price,
-            negotiation_round.seller_price,
+            format_price(negotiation_round.buyer_price, seller_currency()),
+            format_price(negotiation_round.seller_price, seller_currency()),
             negotiation_round.cumulative_concession_pct * 100,
         )
         return updated

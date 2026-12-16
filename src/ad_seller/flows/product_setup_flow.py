@@ -169,6 +169,10 @@ class ProductSetupFlow(Flow[ProductSetupState]):
             async with client:
                 items = await client.list_inventory(filter_str=filter_str, limit=None)
 
+            from ..services.catalog_service import items_in_seller_currency
+
+            items = items_in_seller_currency(items)
+
             # Group items by inferred type and create packages
             grouped: dict[str, list] = {}
             for item in items:
