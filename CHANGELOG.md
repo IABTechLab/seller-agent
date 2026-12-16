@@ -120,6 +120,20 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   whichever ids a given message happened to carry, so a continuation leading
   with a different id continues the same negotiation rather than silently
   restarting it at round one.
+- **Breaking for consumers of `openrtb_params.at`:** OpenRTB `at` follows the
+  deal type everywhere (#158). PG and PD deals are fixed price (`at=3`,
+  `bidfloor` is the deal price) and PA deals are first-price auctions
+  (`at=1`, `bidfloor` is the floor). Quote booking previously emitted the
+  reverse. One builder now serves quote booking, proposal deal generation, the
+  Deals API push and AgentCore direct deals, so `wseat` and `wadomain` are
+  always present (empty means unrestricted) and PG deals carry
+  `ext.guaranteed` and `ext.impressions`. Stored deals are not rewritten:
+  `GET /api/v1/deals/{deal_id}` and the generic DSP export report the `at`
+  their deal type implies, so a stored PA deal that said `at=3` now reads
+  back `at=1`. The push rejects an unknown deal type with 422
+  `invalid_deal_type`. **Upgrade:** a buyer that saved PA deals as fixed
+  price sees them as first-price auctions once it reads them again; refresh
+  stored deal parameters after upgrading.
 - The seller prices in the currency set by `DEFAULT_CURRENCY` (a three-letter
   code, default `USD`) instead of always USD (#177, #183). Products, rate card
   entries, quotes, negotiation rounds and new deals from every booking path
