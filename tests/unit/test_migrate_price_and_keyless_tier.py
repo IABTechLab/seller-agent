@@ -30,6 +30,7 @@ from ad_seller.models.api_key import (
     hash_api_key,
 )
 from ad_seller.models.buyer_identity import AccessTier, BuyerContext, BuyerIdentity
+from ad_seller.models.curator import AGENT_RANGE_CURATOR
 from ad_seller.services import deal_service
 from ad_seller.storage.sqlite_backend import SQLiteBackend
 from tests.unit import test_trust_tier_verification as trust
@@ -410,23 +411,6 @@ class TestMigrationPrice:
 
         assert (new["deal_type"], new["actual_price_cpm"]) == ("PMP", 33.0)
 
-    async def test_curated_deal_with_new_terms_needs_a_deal_type(self, api, storage):
-        await storage.set_deal(
-            "CUR-1",
-            {
-                "deal_id": "CUR-1",
-                "deal_type": "PMP",
-                "status": "confirmed",
-                "product_id": _PRODUCT,
-                "total_cpm": 33.0,
-            },
-        )
-
-        resp = await _migrate(api, "CUR-1", impressions=500_000)
-
-        assert resp.status_code == 400
-        assert resp.json()["detail"]["error"] == "invalid_deal_type"
-
     async def test_invalid_deal_type_rejected_on_curated_deal(self, api, storage):
         await storage.set_deal(
             "CUR-1",
@@ -468,6 +452,250 @@ class TestMigrationPrice:
         assert resp.status_code == 404
         assert resp.json()["detail"]["error"] == "product_not_found"
         assert (await storage.get_deal("DEAL-OLD"))["status"] == "confirmed"
+
+
+async def _curated(api, **body):
+    resp = await api.post("/api/v1/deals/curated", json={"curator_id": "agent-range", **body})
+    assert resp.status_code == 201, resp.text
+    return resp.json()["deal_id"]
+
+
+def _registry(*curators):
+    from ad_seller.services.curator_registry import CuratorRegistry
+
+    registry = CuratorRegistry(auto_register_defaults=False)
+    for curator in curators:
+        registry.register(curator)
+    return registry
+
+
+class TestCuratedMigration:
+    async def test_without_product_same_terms_carry_and_stay_curated(self, api, storage):
+        deal_id = await _curated(api, impressions=100_000)
+
+        resp = await _migrate(api, deal_id, flight_end="2099-02-28")
+
+        assert resp.status_code == 201, resp.text
+        new = resp.json()["new_deal"]
+        assert (new["deal_type"], new["product_id"], new["actual_price_cpm"]) == ("PMP", "", 13.2)
+        assert new["migration_pricing"] == {"basis": "carried_over", "previous_cpm": 13.2}
+        assert (new["base_cpm"], new["curator_fee_cpm"], new["total_cpm"]) == (12.0, 1.2, 13.2)
+        assert new["curator"]["curator_id"] == "agent-range"
+
+    async def test_without_product_new_impressions_keep_base_and_fee(self, api, storage):
+        deal_id = await _curated(api, impressions=100_000)
+
+        new = (await _migrate(api, deal_id, impressions=400_000)).json()["new_deal"]
+
+        assert (new["deal_type"], new["impressions"]) == ("PMP", 400_000)
+        assert (new["base_cpm"], new["curator_fee_cpm"], new["actual_price_cpm"]) == (
+            12.0,
+            1.2,
+            13.2,
+        )
+        assert new["migration_pricing"]["basis"] == "repriced"
+
+    async def test_without_product_naming_a_product_prices_it_with_the_fee(self, api, storage):
+        deal_id = await _curated(api)
+
+        resp = await _migrate(api, deal_id, product_id=_PRODUCT)
+
+        assert resp.status_code == 201, resp.text
+        new = resp.json()["new_deal"]
+        assert (new["deal_type"], new["product_id"]) == ("PMP", _PRODUCT)
+        assert (new["base_cpm"], new["curator_fee_cpm"], new["actual_price_cpm"]) == (
+            35.0,
+            3.5,
+            38.5,
+        )
+
+    @pytest.mark.parametrize("deal_type", ["PMP", "PD"])
+    async def test_with_product_new_impressions_keep_the_fee(self, api, storage, deal_type):
+        deal_id = await _curated(
+            api, product_id="display-news", deal_type=deal_type, impressions=100_000
+        )
+        created = await storage.get_deal(deal_id)
+
+        new = (await _migrate(api, deal_id, impressions=900_000)).json()["new_deal"]
+
+        assert new["deal_type"] == deal_type
+        assert new["actual_price_cpm"] == created["total_cpm"] == 13.2
+        assert new["curator_fee_cpm"] == created["curator_fee_cpm"] == 1.2
+        assert new["migration_pricing"]["basis"] == "repriced"
+
+    async def test_curated_deal_can_move_to_a_programmatic_type(self, api, storage):
+        deal_id = await _curated(api, product_id="display-news", impressions=100_000)
+
+        new = (await _migrate(api, deal_id, deal_type="PD")).json()["new_deal"]
+
+        assert (new["deal_type"], new["actual_price_cpm"]) == ("PD", 13.2)
+        assert new["curator"]["curator_id"] == "agent-range"
+
+    async def test_migrated_curated_deal_migrates_again(self, api, storage):
+        deal_id = await _curated(api, impressions=100_000)
+        first = (await _migrate(api, deal_id, impressions=200_000)).json()["new_deal"]
+
+        resp = await _migrate(api, first["deal_id"], product_id="display-news")
+
+        assert resp.status_code == 201, resp.text
+        second = resp.json()["new_deal"]
+        assert (second["deal_type"], second["actual_price_cpm"]) == ("PMP", 13.2)
+        assert second["parent_deal_id"] == first["deal_id"]
+
+    async def test_curator_targeting_carries(self, api, storage):
+        deal_id = await _curated(api, audience_segments=["seg-1"], content_categories=["IAB17"])
+
+        new = (await _migrate(api, deal_id, impressions=300_000)).json()["new_deal"]
+
+        assert new["curator_targeting"] == {
+            "audience_segments": ["seg-1"],
+            "content_categories": ["IAB17"],
+        }
+
+    async def test_cap_below_curated_price_rejected_and_nothing_stored(self, api, storage):
+        deal_id = await _curated(api, product_id="display-news")
+
+        resp = await _migrate(api, deal_id, impressions=500_000, max_cpm=13.0)
+
+        assert resp.status_code == 422
+        assert resp.json()["detail"]["seller_minimum_cpm"] == 13.2
+        assert len(await storage.list_deals()) == 1
+        assert (await storage.get_deal(deal_id))["status"] == "confirmed"
+
+    async def test_carried_price_below_global_floor_is_repriced(self, api, storage):
+        await storage.set_deal(
+            "CUR-1",
+            {
+                "deal_id": "CUR-1",
+                "deal_type": "PMP",
+                "status": "confirmed",
+                "product_id": None,
+                "base_cpm": 0.5,
+                "total_cpm": 0.55,
+                "curator": {"curator_id": "agent-range"},
+            },
+        )
+
+        new = (await _migrate(api, "CUR-1")).json()["new_deal"]
+
+        assert new["migration_pricing"] == {"basis": "repriced", "previous_cpm": 0.55}
+
+    async def test_unknown_curator_on_new_terms_is_404(self, api, storage):
+        deal_id = await _curated(api)
+
+        with patch(
+            "ad_seller.services.curator_registry.build_curator_registry",
+            return_value=_registry(),
+        ):
+            resp = await _migrate(api, deal_id, impressions=300_000)
+
+        assert resp.status_code == 404
+        assert resp.json()["detail"]["error"] == "curator_not_found"
+        assert (await storage.get_deal(deal_id))["status"] == "confirmed"
+
+    async def test_inactive_curator_on_new_terms_is_403(self, api, storage):
+        deal_id = await _curated(api)
+
+        with patch(
+            "ad_seller.services.curator_registry.build_curator_registry",
+            return_value=_registry(AGENT_RANGE_CURATOR.model_copy(update={"is_active": False})),
+        ):
+            resp = await _migrate(api, deal_id, impressions=300_000)
+
+        assert resp.status_code == 403
+        assert resp.json()["detail"]["error"] == "curator_inactive"
+
+    async def test_inactive_curator_same_terms_still_carry(self, api, storage):
+        deal_id = await _curated(api)
+
+        with patch(
+            "ad_seller.services.curator_registry.build_curator_registry",
+            return_value=_registry(AGENT_RANGE_CURATOR.model_copy(update={"is_active": False})),
+        ):
+            resp = await _migrate(api, deal_id, flight_end="2099-03-31")
+
+        assert resp.status_code == 201
+        assert resp.json()["new_deal"]["migration_pricing"]["basis"] == "carried_over"
+
+    async def test_new_terms_use_and_record_the_current_fee(self, api, storage):
+        from ad_seller.models.curator import CuratorFee, CuratorFeeType
+
+        deal_id = await _curated(api, product_id="display-news")
+        raised = AGENT_RANGE_CURATOR.model_copy(
+            update={"fee": CuratorFee(fee_type=CuratorFeeType.PERCENT, fee_value=20.0)}
+        )
+
+        with patch(
+            "ad_seller.services.curator_registry.build_curator_registry",
+            return_value=_registry(raised),
+        ):
+            new = (await _migrate(api, deal_id, impressions=300_000)).json()["new_deal"]
+
+        assert (new["curator_fee_cpm"], new["actual_price_cpm"]) == (2.4, 14.4)
+        assert new["curator"]["fee"]["fee_value"] == 20.0
+
+    async def test_no_product_and_no_stored_base_on_new_terms_is_422(self, api, storage):
+        await storage.set_deal(
+            "CUR-1",
+            {
+                "deal_id": "CUR-1",
+                "deal_type": "PMP",
+                "status": "confirmed",
+                "total_cpm": 13.2,
+                "curator": {"curator_id": "agent-range"},
+            },
+        )
+
+        resp = await _migrate(api, "CUR-1", impressions=300_000)
+
+        assert resp.status_code == 422
+        assert resp.json()["detail"]["error"] == "curated_base_price_unknown"
+
+    async def test_product_gone_from_catalog_on_new_terms_is_404(self, api, storage):
+        deal_id = await _curated(api, product_id="display-news")
+        stored = await storage.get_deal(deal_id)
+        await storage.set_deal(deal_id, {**stored, "product_id": "retired-product"})
+
+        resp = await _migrate(api, deal_id, impressions=300_000)
+
+        assert resp.status_code == 404
+        assert resp.json()["detail"]["error"] == "product_not_found"
+
+    async def test_pg_without_impressions_rejected(self, api, storage):
+        deal_id = await _curated(api, product_id="display-news")
+
+        resp = await _migrate(api, deal_id, deal_type="PG")
+
+        assert resp.status_code == 400
+        assert resp.json()["detail"]["error"] == "pg_requires_impressions"
+
+
+class TestDealWithoutCatalogProduct:
+    async def test_same_terms_carry_when_the_product_left_the_catalog(self, api, storage):
+        await storage.set_deal("DEAL-OLD", _deal(product_id="retired-product"))
+
+        resp = await _migrate(api, flight_end="2099-02-28")
+
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["new_deal"]["actual_price_cpm"] == 30.0
+
+    async def test_new_terms_need_the_product(self, api, storage):
+        await storage.set_deal("DEAL-OLD", _deal(product_id="retired-product"))
+
+        resp = await _migrate(api, impressions=2_000_000)
+
+        assert resp.status_code == 404
+        assert resp.json()["detail"]["error"] == "product_not_found"
+        assert (await storage.get_deal("DEAL-OLD"))["status"] == "confirmed"
+
+    async def test_carried_price_below_global_floor_needs_the_product(self, api, storage):
+        await storage.set_deal(
+            "DEAL-OLD", _deal(product_id="retired-product", actual_price_cpm=0.5)
+        )
+
+        resp = await _migrate(api)
+
+        assert resp.status_code == 404
 
 
 class TestMcpMigrate:

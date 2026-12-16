@@ -146,7 +146,7 @@ Registry reads are public; mutations require an operator credential.
 | POST | `/api/v1/deals` | Book a deal from a previously issued quote |
 | GET | `/api/v1/deals` | List stored deals (operator; optional wire-status filter) |
 | GET | `/api/v1/deals/{deal_id}` | Get the current status of a deal |
-| POST | `/api/v1/deals/{deal_id}/migrate` | Replace a deal, keeping lineage (operator only: no key 401, buyer key 403). The agreed price carries over when product, deal type and impressions are unchanged and it clears the product floor; otherwise the replacement is re-priced at the caller's verified tier, which for the operator is the public list price. `max_cpm` is only a cap (422 `below_floor_price`) |
+| POST | `/api/v1/deals/{deal_id}/migrate` | Replace a deal, keeping lineage (operator only: no key 401, buyer key 403). The agreed price carries over when product, deal type and impressions are unchanged and it clears the product floor; otherwise the replacement is re-priced at the caller's verified tier, which for the operator is the public list price. A curated deal is re-priced as it was created, base price plus the curator's fee. `max_cpm` is only a cap (422 `below_floor_price`) |
 | POST | `/api/v1/deals/{deal_id}/cancel` | Cancel all or part of a deal (booking buyer or operator) |
 | POST | `/api/v1/deals/{deal_id}/makegoods` | Request makegood inventory (booking buyer or operator) |
 | GET | `/api/v1/deals/{deal_id}/makegoods` | List a deal's makegood requests (booking buyer or operator) |

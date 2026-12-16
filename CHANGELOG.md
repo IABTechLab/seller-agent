@@ -52,8 +52,15 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
     list price) and is in the seller currency.
   - The replacement records `migration_pricing` (`basis`: `carried_over` or
     `repriced`, and `previous_cpm`).
-  - An invalid deal type or a PG deal without impressions gets 400, and a
-    product no longer in the catalog gets 404.
+  - Curated deals stay curated: with new terms they are re-priced as they
+    were created (the product's base price, or the stored base when the deal
+    has no product, plus the curator's current fee) and keep their deal type,
+    curator and targeting. An unknown or inactive curator gets 404 or 403.
+  - With unchanged terms, a deal with no catalog product (a curated deal
+    without one, or a product since removed) carries its price against the
+    global floor.
+  - An invalid deal type or a PG deal without impressions gets 400. New terms
+    on a product no longer in the catalog get 404.
   - The MCP `migrate_deal` tool follows the same pricing rules at the public
     tier.
 - Change requests now check commercial terms against the deal itself:
