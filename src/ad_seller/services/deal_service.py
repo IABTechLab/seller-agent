@@ -514,6 +514,7 @@ async def _gate_quote_booking(
     quote: dict[str, Any],
     negotiation: Optional[dict[str, Any]],
     audience_plan: Optional[dict[str, Any]] = None,
+    buyer_id: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Hold a gated quote booking for approval.
 
@@ -554,6 +555,7 @@ async def _gate_quote_booking(
             "product_id": (quote.get("product") or {}).get("product_id"),
             "deal_type": quote.get("deal_type"),
             "buyer_tier": quote.get("buyer_tier"),
+            "owner": buyer_id,
             "gross_value": round(gross_value, 2),
             "negotiation_id": (negotiation or {}).get("negotiation_id"),
             "proposal_id": (negotiation or {}).get("proposal_id") if proposal_led else None,
@@ -753,7 +755,7 @@ async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, A
     # Approval gate: the same human-in-the-loop rules POST /proposals
     # enforces, applied at the price actually being booked.
     pending = await _gate_quote_booking(
-        storage, request.quote_id, quote, negotiation, request.audience_plan
+        storage, request.quote_id, quote, negotiation, request.audience_plan, buyer_id
     )
     if pending is not None:
         return pending
@@ -1010,12 +1012,16 @@ async def create_deal_from_template(
     request: Any,
     buyer_context: Any,
     catalog: dict[str, Any],
+    api_key_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create a deal directly from template parameters (quote + auto-book).
 
     Product resolution now reads the single cached catalog source
     (EP-3.3) instead of running ProductSetupFlow per request.
     Returns the created deal data dict (includes ``schain``).
+
+    ``api_key_id`` is the caller's key; it tells approvals apart for keys
+    with no buyer identity.
     """
     from ..engines.pricing_rules_engine import PricingRulesEngine
     from ..models.pricing_tiers import TieredPricingConfig
@@ -1099,7 +1105,7 @@ async def create_deal_from_template(
 
     # Approval gate: the same rules quote booking applies, at the priced
     # terms. With no quote to hang the approval on, it is indexed by the
-    # request itself (buyer, product, deal type, CPM, volume, and the flight
+    # request itself (owner, product, deal type, CPM, volume, and the flight
     # dates as sent), so the buyer re-submitting the same request after
     # approval books it. Omitted dates are resolved when the approval is
     # raised and stored in its terms; a re-submit that still omits them, or
@@ -1110,8 +1116,14 @@ async def create_deal_from_template(
     booked_key = None
     gross_value = final_cpm * (request.impressions or 0) / 1000.0
     if _booking_approval_required(gross_value, proposal_led=False):
+        # The owner is every identity field (agency, advertiser, seat), not
+        # the pricing key: agencies sharing an advertiser are different
+        # buyers and must not book under each other's approval.
+        owner = _owner_of(buyer_context)
+        identity = buyer_context.identity
         base_terms = {
-            "buyer": buyer_context.get_pricing_key(),
+            "buyer": owner
+            or (f"key:{api_key_id}" if api_key_id else buyer_context.get_pricing_key()),
             "product_id": request.product_id,
             "deal_type": deal_type_str,
             "final_cpm": final_cpm,
@@ -1135,6 +1147,10 @@ async def create_deal_from_template(
                 "product_id": request.product_id,
                 "deal_type": deal_type_str,
                 "buyer_tier": buyer_context.effective_tier.value,
+                "owner": owner,
+                "agency_id": identity.agency_id,
+                "agency_name": identity.agency_name,
+                "advertiser_id": identity.advertiser_id,
                 "gross_value": round(gross_value, 2),
             }
             # Identical terms already booked under an earlier approval: a

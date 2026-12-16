@@ -1003,3 +1003,82 @@ class TestTemplateFlightDates:
         assert resp.json()["approval_id"] != held["approval_id"]
         assert _deals(storage) == []
         assert storage._store[f"approval:{held['approval_id']}"]["status"] == "approved"
+
+
+def _template_client_as(key_id, identity):
+    from ad_seller.models.api_key import ApiKeyRole
+
+    app.dependency_overrides[_get_optional_api_key_record] = lambda: SimpleNamespace(
+        key_id=key_id, role=ApiKeyRole.BUYER, identity=identity
+    )
+    return lambda: httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
+AGENCY_A = BuyerIdentity(agency_id="agency-a", agency_name="Agency A", advertiser_id="adv-1")
+AGENCY_B = BuyerIdentity(agency_id="agency-b", agency_name="Agency B", advertiser_id="adv-1")
+
+
+class TestTemplateApprovalOwnership:
+    """A template approval belongs to the buyer that raised it, not to its pricing key."""
+
+    @pytest.fixture(autouse=True)
+    def _clear_overrides(self):
+        yield
+        app.dependency_overrides.clear()
+
+    async def test_other_agency_for_the_same_advertiser_cannot_book_under_it(self, storage):
+        settings = _settings(approval_required_above_value=1000)
+        held = await _template_rest(_template_client_as("k-a", AGENCY_A), storage, settings)
+        assert held.status_code == 202, held.text
+        await ApprovalGate(storage).submit_decision(
+            held.json()["approval_id"], "approve", "operator"
+        )
+
+        other = await _template_rest(_template_client_as("k-b", AGENCY_B), storage, settings)
+
+        assert other.status_code == 202, other.text
+        assert other.json()["approval_id"] != held.json()["approval_id"]
+        assert _deals(storage) == []
+        assert storage._store[f"approval:{held.json()['approval_id']}"]["status"] == "approved"
+
+        booked = await _template_rest(_template_client_as("k-a", AGENCY_A), storage, settings)
+
+        assert booked.status_code == 201, booked.text
+        assert _deals(storage) == [f"deal:{booked.json()['deal_id']}"]
+        approval = storage._store[f"approval:{held.json()['approval_id']}"]
+        assert approval["status"] == "consumed"
+        assert approval["deal_id"] == booked.json()["deal_id"]
+
+    async def test_approval_records_the_agency(self, storage):
+        settings = _settings(approval_required_above_value=1000)
+
+        held = await _template_rest(_template_client_as("k-a", AGENCY_A), storage, settings)
+
+        context = storage._store[f"approval:{held.json()['approval_id']}"]["context"]
+        assert context["owner"] == "agency:agency-a|advertiser:adv-1"
+        assert context["agency_id"] == "agency-a"
+        assert context["agency_name"] == "Agency A"
+        assert context["advertiser_id"] == "adv-1"
+        assert context["terms"]["buyer"] == "agency:agency-a|advertiser:adv-1"
+
+    async def test_keys_without_an_identity_get_separate_approvals(self, storage):
+        settings = _settings(approval_required_above_value=1000)
+        first = await _template_rest(_template_client_as("k-x", BuyerIdentity()), storage, settings)
+        assert first.status_code == 202, first.text
+        await ApprovalGate(storage).submit_decision(
+            first.json()["approval_id"], "approve", "operator"
+        )
+
+        second = await _template_rest(
+            _template_client_as("k-y", BuyerIdentity()), storage, settings
+        )
+
+        assert second.status_code == 202, second.text
+        assert second.json()["approval_id"] != first.json()["approval_id"]
+        assert _deals(storage) == []
+
+    async def test_quote_booking_approval_records_the_owner(self, client, storage):
+        held = await _book(client, storage, _settings(approval_required_above_value=250_000))
+
+        context = storage._store[f"approval:{held.json()['approval_id']}"]["context"]
+        assert context["owner"] == "agency:agency-1"

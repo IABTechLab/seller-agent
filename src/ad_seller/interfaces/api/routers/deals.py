@@ -479,7 +479,9 @@ async def create_deal_from_template(
         agent_url=request.agent_url,
     )
 
-    deal_data = await deal_service.create_deal_from_template(request, context, catalog)
+    deal_data = await deal_service.create_deal_from_template(
+        request, context, catalog, api_key_id=getattr(api_key_record, "key_id", None)
+    )
     if deal_data.get("status") == "pending_approval":
         return JSONResponse(status_code=202, content=deal_data)
 
