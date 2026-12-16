@@ -1082,3 +1082,64 @@ class TestTemplateApprovalOwnership:
 
         context = storage._store[f"approval:{held.json()['approval_id']}"]["context"]
         assert context["owner"] == "agency:agency-1"
+
+
+class TestTemplateRejectionCoversBothDateForms:
+    """A rejection holds whether the request sends its dates or omits them."""
+
+    DATED = {**TEMPLATE_BODY, "flight_start": "2027-03-10", "flight_end": "2027-04-09"}
+
+    @pytest.mark.parametrize(
+        "rejected_form, resent_form",
+        [("dated", "undated"), ("undated", "dated")],
+    )
+    async def test_rejected_request_is_refused_in_the_other_form(
+        self, template_client, storage, rejected_form, resent_form
+    ):
+        settings = _settings(approval_required_above_value=1000)
+        forms = {"dated": self.DATED, "undated": TEMPLATE_BODY}
+        with _frozen_utc(datetime(2027, 3, 10, 12, 0)):
+            held = await _template_rest(template_client, storage, settings, forms[rejected_form])
+            assert held.status_code == 202, held.text
+            rejected_id = held.json()["approval_id"]
+            await ApprovalGate(storage).submit_decision(rejected_id, "reject", "operator")
+
+            other = await _template_rest(template_client, storage, settings, forms[resent_form])
+            same = await _template_rest(template_client, storage, settings, forms[rejected_form])
+
+        for resp in (other, same):
+            assert resp.status_code == 409, resp.text
+            assert resp.json()["detail"]["error"] == "booking_rejected"
+            assert resp.json()["detail"]["approval_id"] == rejected_id
+        assert [k for k in storage._store if k.startswith("approval:")] == [
+            f"approval:{rejected_id}"
+        ]
+        assert _deals(storage) == []
+
+    async def test_rejected_repeat_is_refused_without_dates(self, template_client, storage):
+        settings = _settings(approval_required_above_value=1000)
+        gate = ApprovalGate(storage)
+        with _frozen_utc(datetime(2027, 3, 10, 12, 0)):
+            held = (await _template_rest(template_client, storage, settings)).json()
+            await gate.submit_decision(held["approval_id"], "approve", "operator")
+            booked = await _template_rest(template_client, storage, settings, self.DATED)
+            assert booked.status_code == 201, booked.text
+            repeat = (await _template_rest(template_client, storage, settings, self.DATED)).json()
+            await gate.submit_decision(repeat["approval_id"], "reject", "operator")
+
+            undated = await _template_rest(template_client, storage, settings)
+
+        assert undated.status_code == 409, undated.text
+        assert undated.json()["detail"]["approval_id"] == repeat["approval_id"]
+        assert _deals(storage) == [f"deal:{booked.json()['deal_id']}"]
+
+    async def test_other_dates_are_a_new_request(self, template_client, storage):
+        settings = _settings(approval_required_above_value=1000)
+        with _frozen_utc(datetime(2027, 3, 10, 12, 0)):
+            held = (await _template_rest(template_client, storage, settings, self.DATED)).json()
+            await ApprovalGate(storage).submit_decision(held["approval_id"], "reject", "operator")
+        with _frozen_utc(datetime(2027, 3, 11, 12, 0)):
+            resp = await _template_rest(template_client, storage, settings)
+
+        assert resp.status_code == 202, resp.text
+        assert resp.json()["flight_start"] == "2027-03-11"

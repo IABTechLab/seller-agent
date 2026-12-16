@@ -240,8 +240,10 @@ Every path that books a deal applies the same gate:
   approved dates, even on a later UTC day. A re-submit that sends the
   dates of a pending or approved request, for example copied from the 202
   body, is the same request: it waits on or books under that approval and
-  does not raise a second one. A re-submit that changes a date raises a new
-  request (202). `buyer` is the pricing key, so another key with
+  does not raise a second one. A rejection works the same way: once an
+  operator rejects a request, re-sending it is a 409 `booking_rejected`
+  whether its dates are sent or omitted. A re-submit that changes a date
+  raises a new request (202). `buyer` is the pricing key, so another key with
   the same identity (or another public-tier key) re-submits the same request.
 
   One approval books one deal. A second deal on identical terms needs a new

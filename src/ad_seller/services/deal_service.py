@@ -443,17 +443,20 @@ async def _resolve_template_approval(
     base_terms: dict[str, Any],
     sent: tuple[Optional[str], Optional[str]],
     default: tuple[str, str],
-) -> tuple[str, str, str, Optional[dict[str, Any]]]:
+) -> tuple[str, str, str]:
     """Pick the approval a from-template booking request belongs to.
 
     ``base_terms`` are the priced terms without dates; ``sent`` are the
     flight dates as sent and ``default`` the dates an omitted one resolves
     to today. The request is indexed by its terms with the dates as sent,
-    but it also matches a live (pending or approved) approval raised from
-    the same terms with fewer dates sent, or with today's default dates
-    sent explicitly, when every date it sends equals that approval's
+    but it also matches a pending, approved or rejected approval raised
+    from the same terms with fewer dates sent, or with today's default
+    dates sent explicitly, when every date it sends equals that approval's
     resolved date. So a buyer that copies the dates from the 202 body
-    re-submits the same request instead of raising a second approval.
+    re-submits the same request instead of raising a second approval, and
+    a rejection covers the request whether its dates are sent or omitted.
+    When several approvals match, the most recent one decides; if that one
+    already booked a deal, the request is new.
 
     Returns ``(fingerprint, flight_start, flight_end)``.
     """
@@ -464,6 +467,7 @@ async def _resolve_template_approval(
     resolved = (sent[0] or default[0], sent[1] or default[1])
     starts = [sent[0], None] if sent[0] else [None, default[0]]
     ends = [sent[1], None] if sent[1] else [None, default[1]]
+    best: Optional[tuple[Any, str, tuple[Any, Any]]] = None
     for start in starts:
         for end in ends:
             fingerprint = _template_fingerprint(base_terms, start, end)
@@ -472,12 +476,19 @@ async def _resolve_template_approval(
             if approval is None or approval.status not in (
                 ApprovalStatus.PENDING,
                 ApprovalStatus.APPROVED,
+                ApprovalStatus.REJECTED,
+                ApprovalStatus.CONSUMED,
             ):
                 continue
             terms = approval.context.get("terms") or {}
             dates = (terms.get("flight_start"), terms.get("flight_end"))
-            if all(s is None or s == d for s, d in zip(sent, dates)):
-                return fingerprint, dates[0] or resolved[0], dates[1] or resolved[1]
+            if not all(s is None or s == d for s, d in zip(sent, dates)):
+                continue
+            if best is None or approval.created_at > best[0].created_at:
+                best = (approval, fingerprint, dates)
+    if best is not None and best[0].status != ApprovalStatus.CONSUMED:
+        _approval, fingerprint, dates = best
+        return fingerprint, dates[0] or resolved[0], dates[1] or resolved[1]
     return _template_fingerprint(base_terms, *sent), resolved[0], resolved[1]
 
 
