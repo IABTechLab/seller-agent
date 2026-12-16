@@ -246,6 +246,16 @@ class TestApprovalGateSettingsAreHonest:
     async def test_known_flows_are_listed(self):
         result = json.loads(await mcp_server.list_configurable_flows())
         assert "proposal_decision" in result["approval_gates"]["known_flows"]
+        assert "deal_booking" in result["approval_gates"]["known_flows"]
+
+    @pytest.mark.asyncio
+    async def test_deal_booking_gate_can_be_turned_on(self, live_settings):
+        live_settings.approval_required_flows = ""
+
+        result = json.loads(await mcp_server.set_approval_gates(True, "deal_booking"))
+
+        assert "error" not in result, result
+        assert get_settings().approval_required_flows == "deal_booking"
 
     @pytest.mark.asyncio
     async def test_timeout_setting_reaches_the_approval_gate(self, live_settings):

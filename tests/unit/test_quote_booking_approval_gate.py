@@ -9,6 +9,7 @@ re-submits once an operator approves.
 """
 
 import asyncio
+import copy
 import json
 import sys
 from datetime import datetime, timedelta
@@ -66,13 +67,29 @@ def _quote(final_cpm=40.0, impressions=10_000_000):
 def storage():
     store = {}
     s = AsyncMock()
-    s.get = AsyncMock(side_effect=lambda k: store.get(k))
+    s.get = AsyncMock(side_effect=lambda k: copy.deepcopy(store.get(k)))
     s.set = AsyncMock(side_effect=lambda k, v, ttl=None: store.__setitem__(k, v))
-    s.get_quote = AsyncMock(side_effect=lambda q: store.get(f"quote:{q}"))
+    s.get_quote = AsyncMock(side_effect=lambda q: copy.deepcopy(store.get(f"quote:{q}")))
     s.set_quote = AsyncMock(side_effect=lambda q, d, ttl=86400: store.__setitem__(f"quote:{q}", d))
     s.get_deal = AsyncMock(side_effect=lambda d: store.get(f"deal:{d}"))
     s.set_deal = AsyncMock(side_effect=lambda d, data: store.__setitem__(f"deal:{d}", data))
     s.get_negotiation = AsyncMock(side_effect=lambda k: store.get(f"negotiation:{k}"))
+
+    def set_if_absent(k, v, ttl=None):
+        if k in store:
+            return False
+        store[k] = v
+        return True
+
+    def compare_and_set(k, expected, v):
+        if k not in store or store[k] != expected:
+            return False
+        store[k] = v
+        return True
+
+    s.set_if_absent = AsyncMock(side_effect=set_if_absent)
+    s.compare_and_set = AsyncMock(side_effect=compare_and_set)
+    s.delete = AsyncMock(side_effect=lambda k: store.pop(k, None) is not None)
     s._store = store
     store[f"quote:{QUOTE_ID}"] = _quote()
     return s
@@ -128,6 +145,22 @@ class TestThresholdGate:
 
         assert second["approval_id"] == first["approval_id"]
         assert storage._store["approval_index:pending"] == [first["approval_id"]]
+
+    async def test_resubmit_with_the_same_idempotency_key_after_approval_books(
+        self, client, storage
+    ):
+        settings = _settings(approval_required_above_value=250_000)
+        held = await _book(client, storage, settings, key="idem-same")
+        assert held.status_code == 202, held.text
+        assert "idempotency:" not in "".join(storage._store)
+        await ApprovalGate(storage).submit_decision(
+            held.json()["approval_id"], "approve", "operator"
+        )
+
+        resp = await _book(_fresh(client), storage, settings, key="idem-same")
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["deal"]["deal_id"].startswith("DEMO-")
 
     async def test_approved_booking_books_on_resubmit(self, client, storage):
         settings = _settings(approval_required_above_value=250_000)
@@ -228,7 +261,7 @@ async def sqlite_storage(tmp_path):
 
 
 class TestConcurrentBookings:
-    """Storage has no compare-and-set; a per-quote lock keeps one deal per quote."""
+    """Storage compare-and-set keeps one deal per quote and one approval per request."""
 
     N = 8
 
@@ -269,6 +302,16 @@ class TestConcurrentBookings:
             if r.status_code == 409
         )
         assert len(await sqlite_storage.list_deals()) == 1
+
+    async def test_concurrent_gated_bookings_raise_one_approval(self, client, sqlite_storage):
+        responses = await self._race_rest(
+            sqlite_storage, _settings(approval_required_above_value=250_000)
+        )
+
+        assert [r.status_code for r in responses] == [202] * self.N, [r.text for r in responses]
+        assert len({r.json()["approval_id"] for r in responses}) == 1
+        assert len(await sqlite_storage.get("approval_index:pending")) == 1
+        assert await sqlite_storage.list_deals() == []
 
     async def test_concurrent_ungated_bookings_mint_one_deal(self, client, sqlite_storage):
         responses = await self._race_rest(

@@ -18,7 +18,6 @@ import hashlib
 import json
 import logging
 import uuid
-import weakref
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
@@ -334,20 +333,19 @@ def _booking_approval_key(quote_id: str) -> str:
     return f"approval_index:quote_booking:{quote_id}"
 
 
-_booking_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+_APPROVAL_RAISE_CLAIM_TTL_SECONDS = 60
+_APPROVAL_RAISE_WAIT_POLLS = 40
+_APPROVAL_RAISE_WAIT_SECONDS = 0.05
 
 
-def _booking_lock(key: str) -> asyncio.Lock:
-    """Lock serialising the check-then-claim section for one template approval.
-
-    Quote bookings don't need it: they claim the quote by compare-and-set
-    (``_claim_quote``). A template booking has no quote, and this lock is
-    process-local, so it covers a single worker process only.
-    """
-    lock = _booking_locks.get(key)
-    if lock is None:
-        lock = _booking_locks[key] = asyncio.Lock()
-    return lock
+def _booking_in_progress() -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "error": "booking_in_progress",
+            "message": "Another request for this booking is being processed. Retry shortly.",
+        },
+    )
 
 
 async def _apply_booking_gate(
@@ -373,9 +371,11 @@ async def _apply_booking_gate(
     from ..events.models import ApprovalStatus
 
     gate = ApprovalGate(storage)
-    existing_id = await storage.get(index_key)
-    existing = await gate.get_request(existing_id) if isinstance(existing_id, str) else None
-    if existing is not None and existing.context.get("terms") == terms:
+
+    async def decided(existing_id: Any) -> Optional[tuple[Optional[str], Optional[Any]]]:
+        existing = await gate.get_request(existing_id) if isinstance(existing_id, str) else None
+        if existing is None or existing.context.get("terms") != terms:
+            return None
         if existing.status == ApprovalStatus.APPROVED:
             return None, existing
         if existing.status == ApprovalStatus.REJECTED:
@@ -389,16 +389,46 @@ async def _apply_booking_gate(
             )
         if existing.status == ApprovalStatus.PENDING:
             return existing.approval_id, None
+        return None
 
-    approval = await gate.request_approval(
-        flow_id=flow_id,
-        flow_type="deal_booking",
-        gate_name="deal_booking",
-        context={**context, "terms": terms},
-        flow_state_snapshot={**snapshot, "terms": terms},
-    )
-    await storage.set(index_key, approval.approval_id)
-    return approval.approval_id, None
+    existing_id = await storage.get(index_key)
+    outcome = await decided(existing_id)
+    if outcome is not None:
+        return outcome
+
+    # One request raises the approval for an index. A concurrent one (another
+    # worker included) waits briefly for it and joins it, or gets a retryable
+    # 409; it never raises a duplicate.
+    claim_key = f"{index_key}:raising"
+    for _poll in range(_APPROVAL_RAISE_WAIT_POLLS):
+        if await storage.set_if_absent(claim_key, flow_id, ttl=_APPROVAL_RAISE_CLAIM_TTL_SECONDS):
+            break
+        await asyncio.sleep(_APPROVAL_RAISE_WAIT_SECONDS)
+        current_id = await storage.get(index_key)
+        if current_id != existing_id:
+            outcome = await decided(current_id)
+            if outcome is not None:
+                return outcome
+            existing_id = current_id
+    else:
+        raise _booking_in_progress()
+    try:
+        current_id = await storage.get(index_key)
+        if current_id != existing_id:
+            outcome = await decided(current_id)
+            if outcome is not None:
+                return outcome
+        approval = await gate.request_approval(
+            flow_id=flow_id,
+            flow_type="deal_booking",
+            gate_name="deal_booking",
+            context={**context, "terms": terms},
+            flow_state_snapshot={**snapshot, "terms": terms},
+        )
+        await storage.set(index_key, approval.approval_id)
+        return approval.approval_id, None
+    finally:
+        await storage.delete(claim_key)
 
 
 def _template_fingerprint(base_terms: dict[str, Any], flight_start: Any, flight_end: Any) -> str:
@@ -456,12 +486,26 @@ def _template_booked_key(base_terms: dict[str, Any], flight_start: str, flight_e
     return f"template_booked:{_template_fingerprint(base_terms, flight_start, flight_end)}"
 
 
-async def _consume_approval(storage: Any, approval: Any, deal_id: str) -> None:
-    from ..events.models import ApprovalStatus
+async def _consume_approval(
+    storage: Any, approval: Any, deal_id: str
+) -> Optional[tuple[dict[str, Any], dict[str, Any]]]:
+    """Claim an approved approval for one booking, by compare-and-set.
 
-    approval.status = ApprovalStatus.CONSUMED
-    approval.deal_id = deal_id
-    await storage.set(f"approval:{approval.approval_id}", approval.model_dump(mode="json"))
+    Returns ``(before, after)`` as stored, so a failed booking can hand the
+    approval back, or ``None`` when another booking consumed it first.
+    """
+    from ..events.models import ApprovalRequest, ApprovalStatus
+
+    key = f"approval:{approval.approval_id}"
+    before = await storage.get(key)
+    if before is None or ApprovalRequest.model_validate(before) != approval:
+        return None
+    after = approval.model_copy(
+        update={"status": ApprovalStatus.CONSUMED, "deal_id": deal_id}
+    ).model_dump(mode="json")
+    if not await storage.compare_and_set(key, before, after):
+        return None
+    return before, after
 
 
 async def _gate_quote_booking(
@@ -1062,6 +1106,7 @@ async def create_deal_from_template(
     # sends exactly those dates, books the approved dates
     # (_resolve_template_approval).
     approved = None
+    consumed = None
     booked_key = None
     gross_value = final_cpm * (request.impressions or 0) / 1000.0
     if _booking_approval_required(gross_value, proposal_led=False):
@@ -1072,12 +1117,16 @@ async def create_deal_from_template(
             "final_cpm": final_cpm,
             "impressions": request.impressions,
         }
-        async with _booking_lock(f"template:{_template_fingerprint(base_terms, None, None)}"):
+        default_dates = (flight_start, flight_end)
+        # An approval books one deal (a template has no quote to mark booked).
+        # A re-submit that loses the claim on it re-runs the gate, which then
+        # sees it consumed and raises a fresh approval.
+        for _attempt in range(3):
             fingerprint, flight_start, flight_end = await _resolve_template_approval(
                 storage,
                 base_terms,
                 (request.flight_start, request.flight_end),
-                (flight_start, flight_end),
+                default_dates,
             )
             terms = {**base_terms, "flight_start": flight_start, "flight_end": flight_end}
             booked_key = _template_booked_key(base_terms, flight_start, flight_end)
@@ -1103,11 +1152,14 @@ async def create_deal_from_template(
                 snapshot={"template_fingerprint": fingerprint},
                 rejected_message="The seller declined to book this deal.",
             )
-            if approved is not None:
-                # One approval books one deal (a template has no quote to mark
-                # booked): claim it before minting so a concurrent re-submit
-                # of the same request cannot book with it too.
-                await _consume_approval(storage, approved, deal_id)
+            if approved is None:
+                break
+            consumed = await _consume_approval(storage, approved, deal_id)
+            if consumed is not None:
+                break
+            approved = None
+        else:
+            raise _booking_in_progress()
         if held_id is not None:
             return {
                 "status": "pending_approval",
@@ -1151,12 +1203,10 @@ async def create_deal_from_template(
     try:
         await storage.set_deal(deal_id, deal_data)
     except Exception:
-        if approved is not None:
-            from ..events.models import ApprovalStatus
-
-            approved.status = ApprovalStatus.APPROVED
-            approved.deal_id = ""
-            await storage.set(f"approval:{approved.approval_id}", approved.model_dump(mode="json"))
+        if consumed is not None:
+            await storage.compare_and_set(
+                f"approval:{approved.approval_id}", consumed[1], consumed[0]
+            )
         raise
     if approved is not None and booked_key is not None:
         await storage.set(booked_key, {"approval_id": approved.approval_id, "deal_id": deal_id})
