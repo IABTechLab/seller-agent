@@ -24,6 +24,8 @@ class EventType(str, Enum):
     # Deal lifecycle
     DEAL_CREATED = "deal.created"
     DEAL_REGISTERED = "deal.registered"
+    DEAL_CANCELLED = "deal.cancelled"
+    DEAL_MAKEGOOD_REQUESTED = "deal.makegood_requested"
 
     # Execution lifecycle
     DEAL_SYNCED = "deal.synced"
@@ -66,6 +68,7 @@ AUDIT_EVENT_TYPES: frozenset[EventType] = frozenset(
         # Deal / order state transitions
         EventType.DEAL_CREATED,
         EventType.DEAL_REGISTERED,
+        EventType.DEAL_CANCELLED,
         EventType.DEAL_SYNCED,
         EventType.EXECUTION_COMPLETED,
         # Approval decisions
@@ -120,6 +123,8 @@ class ApprovalRequest(BaseModel):
     proposal_id: str = ""
     deal_id: str = ""
     status: ApprovalStatus = ApprovalStatus.PENDING
+    # Retained across retries so stale resumes cannot claim a later attempt.
+    resume_token: Optional[str] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
     expires_at: Optional[datetime] = None
     context: dict[str, Any] = Field(default_factory=dict)

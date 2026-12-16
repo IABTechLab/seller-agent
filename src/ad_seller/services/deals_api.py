@@ -23,7 +23,9 @@ from enum import Enum
 from typing import Any, Optional
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from ..models.currency import seller_currency
 
 from .deal_service import _normalize_deal_type_code
 
@@ -188,7 +190,7 @@ class IABDealObject(BaseModel):
     # Pricing
     floor_price_cpm: Optional[float] = None  # PA deals
     fixed_price_cpm: Optional[float] = None  # PG/PD deals
-    currency: str = "USD"
+    currency: str = Field(default_factory=seller_currency)
 
     # Inventory
     inventory: Optional[dict[str, Any]] = None  # product/package references
@@ -265,6 +267,7 @@ class DealsAPIService:
         inventory: Optional[dict[str, Any]] = None,
         seller_id: Optional[str] = None,
         seller_domain: Optional[str] = None,
+        currency: Optional[str] = None,
     ) -> IABDealObject:
         """Build an IAB Deal object from seller deal data.
 
@@ -279,10 +282,13 @@ class DealsAPIService:
         floor_price = None if is_fixed else price
         fixed_price = price if is_fixed else None
 
+        currency = currency or seller_currency()
+
         openrtb = build_openrtb_deal_params(
             deal_id,
             code,
             price,
+            currency=currency,
             seat_ids=buyer_seat_ids,
             advertiser_domains=advertiser_domains,
             guaranteed_impressions=impressions,
@@ -297,6 +303,7 @@ class DealsAPIService:
             status=DealSyncStatus.PENDING,
             floor_price_cpm=floor_price,
             fixed_price_cpm=fixed_price,
+            currency=currency,
             impressions=impressions,
             flight_start=flight_start,
             flight_end=flight_end,

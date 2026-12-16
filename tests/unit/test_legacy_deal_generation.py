@@ -273,6 +273,31 @@ async def test_unapproved_proposal_stays_unbookable_after_accepted_negotiation(s
     assert "deal" not in storage._store["proposal:prop-1"]
 
 
+async def test_timed_out_approval_stays_unbookable_after_accepted_negotiation(storage):
+    from datetime import datetime, timedelta
+
+    from ad_seller.events.approval import ApprovalGate
+
+    await _gated_proposal(storage)
+    approval_key = f"approval:{storage._store['proposal:prop-1']['approval_id']}"
+    storage._store[approval_key]["expires_at"] = (
+        datetime.utcnow() - timedelta(hours=1)
+    ).isoformat()
+    with pytest.raises(ValueError, match="expired"):
+        await ApprovalGate(storage).submit_decision(
+            storage._store[approval_key]["approval_id"], "approve", decided_by="op"
+        )
+    assert storage._store[approval_key]["status"] == "timed_out"
+
+    resp = await _post(storage)
+
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert detail["error"] == "proposal_not_accepted"
+    assert "'timed_out' approval" in detail["message"]
+    assert "deal" not in storage._store["proposal:prop-1"]
+
+
 @pytest.mark.parametrize("decision", ["approve", "counter"])
 async def test_approved_or_countered_proposal_books_at_negotiated_price(storage, decision):
     await _gated_proposal(storage, decision)

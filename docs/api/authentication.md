@@ -74,7 +74,7 @@ These routes require a valid **operator** key (anonymous → 401, buyer key → 
 
 Buyer-facing reads (`GET /packages`, `GET /registry/agents`, `GET /api/v1/rate-card`, media-kit search, etc.) stay public or buyer-authenticated as before.
 
-Admin MCP tools over HTTP (Streamable HTTP / SSE) enforce the same operator check via `Authorization` / `X-Api-Key`. Local stdio MCP access is trusted like the CLI.
+Admin MCP tools over HTTP (Streamable HTTP / SSE) enforce the same operator check via `Authorization` / `X-Api-Key`. Every way of running the MCP server serves HTTP, so there is no unauthenticated local MCP path; only the CLI runs without a key.
 
 ## API Key Lifecycle
 
