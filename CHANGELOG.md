@@ -384,6 +384,15 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   in logs and the stored negotiation history for audit. Engine pricing
   arithmetic (concession math, floor clamping, gap-split, acceptance
   conditions) is untouched.
+- `POST /discovery` and `POST /sessions` no longer trust a claimed buyer
+  tier. A caller with no API key that claims one (for example
+  `buyer_tier: "agency"`) now gets `public` pricing: price ranges instead
+  of exact tier CPMs, and a session not filed under the claimed buyer.
+  Tier pricing comes only from a seller-issued API key (or a
+  registry-verified `agent_url`), as on quotes and negotiation. Packages
+  and media-kit search already priced this way and now share the check.
+  **Prices change on upgrade:** keyless callers that claimed a tier now
+  see public prices; issue them an API key to keep tier pricing.
 
 ### Docs
 
