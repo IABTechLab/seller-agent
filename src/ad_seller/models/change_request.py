@@ -120,17 +120,20 @@ def classify_severity(change_type: ChangeType, diffs: list[FieldDiff]) -> Change
                 except (ValueError, ZeroDivisionError):
                     pass
 
-    # Downgrade flight_dates to minor if shift is ≤3 days
+    # Downgrade flight_dates to minor only if every date moves ≤3 days
     if change_type == ChangeType.FLIGHT_DATES and base == ChangeSeverity.MATERIAL:
+        shifts = []
         for diff in diffs:
-            if diff.field in ("flight_start", "flight_end") and diff.old_value and diff.new_value:
-                try:
-                    old = datetime.fromisoformat(str(diff.old_value))
-                    new = datetime.fromisoformat(str(diff.new_value))
-                    if abs((new - old).days) <= 3:
-                        return ChangeSeverity.MINOR
-                except (ValueError, TypeError):
-                    pass
+            if diff.field not in ("flight_start", "flight_end"):
+                continue
+            try:
+                old = datetime.fromisoformat(str(diff.old_value))
+                new = datetime.fromisoformat(str(diff.new_value))
+            except (ValueError, TypeError):
+                return base
+            shifts.append(abs((new - old).days))
+        if shifts and max(shifts) <= 3:
+            return ChangeSeverity.MINOR
 
     return base
 

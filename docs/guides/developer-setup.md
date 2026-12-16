@@ -105,49 +105,37 @@ ad-seller create-operator-key --label "Primary operator"
 
 Save the printed API key — it is shown only once. Subsequent operator keys can be minted via `POST /auth/api-keys/operator` using this credential. List with `ad-seller list-operator-keys`; revoke out-of-band with `ad-seller delete-operator-key --label "Primary operator"` (or `--key-id ...`). Buyer keys for agents go through `POST /auth/api-keys`. See [Authentication](../api/authentication.md).
 
-## Step 7: Generate Claude Desktop Config
+## Step 7: Give Your Team a Way to Connect
 
-Create `claude_desktop_config.json` for your business team.
+**Server on a public HTTPS URL:** your team adds it in Claude as a custom connector (**Customize > Connectors > Add custom connector**) with the URL `https://your-server.example.com/mcp/`, signing in with the operator key from Step 6 as an **API key** sent as **Authorization: Bearer**. Claude connects from Anthropic's cloud, so the URL must be reachable from the internet on the standard HTTPS port.
 
-**For Claude Desktop (local server via npx):**
+**Server on `localhost` or a private network:** create a `claude_desktop_config.json` that runs the [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) bridge (needs Node.js 20.18.1 or newer):
+
 ```json
 {
   "mcpServers": {
     "seller-agent": {
       "command": "npx",
       "args": [
-        "mcp-remote",
-        "http://your-server:8000/mcp/",
+        "-y",
+        "mcp-remote@0.18.1",
+        "https://your-server.example.com/mcp/",
         "--header",
-        "Authorization: Bearer <operator-api-key-from-step-6>"
-      ]
+        "Authorization:${AUTH_HEADER}"
+      ],
+      "env": {
+        "AUTH_HEADER": "Bearer <operator-api-key-from-step-6>"
+      }
     }
   }
 }
 ```
 
-**For Claude Desktop (local server via uvx — Python only, no Node.js needed):**
-```json
-{
-  "mcpServers": {
-    "seller-agent": {
-      "command": "uvx",
-      "args": [
-        "mcp-remote",
-        "http://your-server:8000/mcp/",
-        "--header",
-        "Authorization: Bearer <operator-api-key-from-step-6>"
-      ]
-    }
-  }
-}
-```
-
-> The trailing slash on `/mcp/` is required for `mcp-remote`.
+> Keep the trailing slash on `/mcp/`. For a host other than `localhost` use HTTPS, or add `--allow-http` on a trusted private network only. The header is written without spaces, with the value in `env`, because Claude Desktop on Windows splits `args` that contain spaces. Don't use `uvx mcp-remote`: `mcp-remote` is a Node.js package, and the PyPI package with that name is an unrelated empty placeholder.
 
 ## Step 8: Hand Off
 
-Give the `claude_desktop_config.json` file to your publisher operations team. They'll add it to Claude Desktop and complete the business setup (media kit, pricing, approval gates, buyer registration) through the interactive wizard.
+Give the connector URL, or the `claude_desktop_config.json` file, to your publisher operations team, with an operator key for each person. Mint one per person with `POST /auth/api-keys/operator` rather than sharing the Step 6 key, so one person's key can be revoked without locking everyone out. They'll connect Claude and complete the business setup (media kit, pricing, approval gates, buyer registration) through the interactive wizard.
 
 See [Claude Desktop Setup Guide](claude-desktop-setup.md) for their instructions.
 

@@ -15,6 +15,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 from ..models.buyer_identity import AccessTier, BuyerContext
+from ..models.currency import format_price
 from ..models.flow_state import ProductDefinition
 from ..models.media_kit import (
     AuthenticatedPackageView,
@@ -509,13 +510,16 @@ class MediaKitService:
             return None
         return Package(**data)
 
+    def _format_price(self, amount: float) -> str:
+        return format_price(amount, self._pricing.config.default_currency, 0)
+
     def _to_public_view(self, package: Package) -> PublicPackageView:
         """Convert a package to its public (unauthenticated) view."""
         price_display = self._pricing.get_price_display(package.base_price)
         if price_display["type"] == "range":
             price_range = price_display["display"]
         else:
-            price_range = f"${price_display['price']:.0f} CPM"
+            price_range = f"{self._format_price(price_display['price'])} CPM"
 
         return PublicPackageView(
             package_id=package.package_id,
@@ -556,7 +560,7 @@ class MediaKitService:
         if price_display["type"] == "range":
             price_range = price_display["display"]
         else:
-            price_range = f"${exact_price:.0f} CPM"
+            price_range = f"{self._format_price(exact_price)} CPM"
 
         return AuthenticatedPackageView(
             package_id=package.package_id,
@@ -575,7 +579,7 @@ class MediaKitService:
             rate_type=package.rate_type.value,
             is_featured=package.is_featured,
             exact_price=exact_price,
-            currency=package.currency,
+            currency=self._pricing.config.default_currency,
             placements=package.placements,
             negotiation_enabled=tier_config.negotiation_enabled,
             volume_discounts_available=tier_config.volume_discounts_enabled,

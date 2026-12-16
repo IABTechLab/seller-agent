@@ -101,7 +101,7 @@ Over HTTP transports (Streamable HTTP at `/mcp`, SSE), the MCP twins of these ro
 - `bulk_deal_operations`, `create_curated_deal`, `migrate_deal`, `deprecate_deal` and `troubleshoot_deal` need an operator key.
 - `request_quote` and `create_order` need a valid API key (buyer or operator) unless `ALLOW_ANONYMOUS_BUYER_WRITES=true`. They still price at the public tier, key or not.
 
-A denied tool call returns a JSON error (`authentication_required`, `invalid_credential` or `operator_required`) instead of running. Local stdio access stays trusted.
+A denied tool call returns a JSON error (`authentication_required`, `invalid_credential` or `operator_required`) instead of running.
 
 ### Upgrading
 
@@ -111,7 +111,7 @@ Buyer agents need a seller-issued API key before you upgrade. Without one, quote
 
 Buyer-facing reads (`GET /packages`, `GET /registry/agents`, `GET /api/v1/rate-card`, media-kit search, etc.) stay public or buyer-authenticated as before.
 
-Admin MCP tools over HTTP (Streamable HTTP / SSE) enforce the same operator check via `Authorization` / `X-Api-Key`, and buyer write tools need a key (see [MCP tools](#mcp-tools)). Local stdio MCP access is trusted like the CLI.
+Admin MCP tools over HTTP (Streamable HTTP / SSE) enforce the same operator check via `Authorization` / `X-Api-Key`, and buyer write tools need a key (see [MCP tools](#mcp-tools)). Every way of running the MCP server serves HTTP, so there is no unauthenticated local MCP path; only the CLI runs without a key.
 
 ## API Key Lifecycle
 

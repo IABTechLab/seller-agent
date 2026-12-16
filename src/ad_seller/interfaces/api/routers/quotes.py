@@ -56,6 +56,10 @@ async def create_quote(
             ),
         )
 
+    currency_detail = cm.foreign_currency_detail(request.target_cpm, "target_cpm")
+    if currency_detail:
+        raise HTTPException(status_code=400, detail=currency_detail)
+
     # Read product from cached static catalog rather than running
     # ProductSetupFlow per request (hangs in OpenDirect MCP
     # session.initialize() — see catalog_service).
