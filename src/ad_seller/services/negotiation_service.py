@@ -16,6 +16,8 @@ from typing import Any, Optional
 
 from fastapi import HTTPException
 
+from ..models.currency import format_price, seller_currency
+
 logger = logging.getLogger(__name__)
 
 
@@ -151,6 +153,10 @@ async def _verify_quote_binding(storage: Any, quote_id: str, buyer_context: Any)
     if quote is None and history_record is None:
         raise HTTPException(status_code=404, detail=_quote_not_found_detail(quote_id))
 
+    if history_record and history_record.get("negotiation_owner"):
+        if history_record["negotiation_owner"] != _verified_negotiation_owner(buyer_context):
+            raise HTTPException(status_code=404, detail=_quote_not_found_detail(quote_id))
+        return
     quoted_buyer_id = history_record.get("buyer_id") if history_record else None
     if not quoted_buyer_id or quoted_buyer_id == "public":
         return
@@ -165,7 +171,7 @@ async def _verify_quote_binding(storage: Any, quote_id: str, buyer_context: Any)
         raise HTTPException(status_code=404, detail=_quote_not_found_detail(quote_id))
 
 
-def _verified_buyer_key(buyer_context: Any) -> Optional[str]:
+def _verified_negotiation_owner(buyer_context: Any) -> Optional[str]:
     """Only a seller-issued credential establishes negotiation ownership."""
     if (
         buyer_context is None
@@ -173,8 +179,9 @@ def _verified_buyer_key(buyer_context: Any) -> Optional[str]:
         or getattr(buyer_context, "is_authenticated", False) is not True
     ):
         return None
-    key = buyer_context.get_pricing_key()
-    return key if isinstance(key, str) and key and key != "public" else None
+    from .deal_lifecycle_service import owner_identity
+
+    return owner_identity(buyer_context.identity)
 
 
 def _negotiation_not_found() -> HTTPException:
@@ -193,14 +200,14 @@ async def _require_negotiation_owner(
     message, or bound by the old vulnerable path, cannot authenticate its owner.
     A quote-led key can be recovered from that quote's own issuance history.
     """
-    caller = _verified_buyer_key(buyer_context)
+    caller = _verified_negotiation_owner(buyer_context)
     if caller is None:
         raise _negotiation_not_found()
     proposal = await storage.get_proposal(proposal_id)
     owners = [
-        record["buyer_key"]
+        record["negotiation_owner"]
         for record in (proposal, history)
-        if isinstance(record, dict) and record.get("buyer_key") is not None
+        if isinstance(record, dict) and record.get("negotiation_owner") is not None
     ]
     if owners:
         if any(owner != caller for owner in owners):
@@ -212,18 +219,18 @@ async def _require_negotiation_owner(
     from ..storage.quote_history import QuoteHistoryStore
 
     issued = await QuoteHistoryStore(storage).get_quote(proposal_id)
-    if not isinstance(issued, dict) or issued.get("buyer_id") != caller:
+    if not isinstance(issued, dict) or issued.get("negotiation_owner") != caller:
         raise _negotiation_not_found()
     return caller
 
 
-async def verify_negotiation_owner(proposal_id: str, buyer_context: Any) -> None:
+async def verify_negotiation_owner(proposal_id: str, buyer_context: Any) -> str:
     """Authorize an endpoint before returning an idempotent negotiation replay."""
     from ..storage.factory import get_storage
 
     storage = await get_storage()
     history = await storage.get_negotiation(proposal_id)
-    await _require_negotiation_owner(storage, proposal_id, buyer_context, history)
+    return await _require_negotiation_owner(storage, proposal_id, buyer_context, history)
 
 
 async def submit_proposal(
@@ -292,7 +299,7 @@ async def submit_proposal(
         {
             **proposal_data,
             "proposal_id": proposal_id,
-            "buyer_key": _verified_buyer_key(buyer_context),
+            "negotiation_owner": _verified_negotiation_owner(buyer_context),
             "recommendation": result.get("recommendation"),
             "status": result.get("status"),
         },
@@ -308,7 +315,10 @@ async def submit_proposal(
     # round numbering) instead of silently starting over.
     flow_history = result.pop("_negotiation_history", None)
     if flow_history:
-        flow_history = {**flow_history, "buyer_key": _verified_buyer_key(buyer_context)}
+        flow_history = {
+            **flow_history,
+            "negotiation_owner": _verified_negotiation_owner(buyer_context),
+        }
         await _persist_negotiation(storage, proposal_id, flow_history)
     quote_history = QuoteHistoryStore(storage)
     verification = await quote_history.verify_pricing(
@@ -403,7 +413,9 @@ async def counter_proposal(
 
     # Load existing negotiation or start new one
     existing = await storage.get_negotiation(proposal_id)
-    buyer_key = await _require_negotiation_owner(storage, proposal_id, buyer_context, existing)
+    negotiation_owner = await _require_negotiation_owner(
+        storage, proposal_id, buyer_context, existing
+    )
     if existing:
         history = NegotiationHistory(**existing)
         if history.status != "active":
@@ -463,7 +475,7 @@ async def counter_proposal(
             },
         )
 
-    history.buyer_key = buyer_key
+    history.negotiation_owner = negotiation_owner
 
     # Retain the quote this negotiation concerns. Backfills a negotiation
     # opened before the quote was named; first one seen wins. Binding is
@@ -557,9 +569,11 @@ async def apply_terminal_action(
     storage = await get_storage()
     data = await storage.get_negotiation(proposal_id)
     if data:
-        buyer_key = await _require_negotiation_owner(storage, proposal_id, buyer_context, data)
+        negotiation_owner = await _require_negotiation_owner(
+            storage, proposal_id, buyer_context, data
+        )
         history = NegotiationHistory(**data)
-        history.buyer_key = buyer_key
+        history.negotiation_owner = negotiation_owner
         if history.status == "active" and action in ("accept", "reject"):
             if quote_id and not history.quote_id:
                 await _verify_quote_binding(storage, quote_id, buyer_context)
@@ -573,14 +587,14 @@ async def apply_terminal_action(
                     seller_price=seller_price,
                     action=NegotiationAction(action),
                     rationale=(
-                        f"Buyer accepted at ${seller_price:.2f} CPM."
+                        f"Buyer accepted at {format_price(seller_price, seller_currency())} CPM."
                         if action == "accept"
                         else "Buyer declined (walk-away)."
                     ),
                     # Same text on both: the buyer's own terminal move
                     # discloses no seller guardrail.
                     buyer_rationale=(
-                        f"Buyer accepted at ${seller_price:.2f} CPM."
+                        f"Buyer accepted at {format_price(seller_price, seller_currency())} CPM."
                         if action == "accept"
                         else "Buyer declined (walk-away)."
                     ),

@@ -375,7 +375,7 @@ class TestNegotiationService:
         """Happy: first counter creates a negotiation, records round 1."""
         mock_storage._store["proposal:prop-1"] = {
             "product_id": "prod-1",
-            "buyer_key": "agency:agency-1",
+            "negotiation_owner": "agency:agency-1",
         }
         mock_storage._store["product:prod-1"] = {"base_cpm": 20.0, "floor_cpm": 10.0}
 

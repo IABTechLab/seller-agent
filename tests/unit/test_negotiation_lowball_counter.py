@@ -503,7 +503,7 @@ class TestRestSurface:
         back as a counter at the floor (28), not a terminal reject."""
         mock_storage._store["proposal:prop-lb1"] = {
             "proposal_id": "prop-lb1",
-            "buyer_key": "agency:agency-1",
+            "negotiation_owner": "agency:agency-1",
             "product_id": "ctv-premium-sports",
         }
         mock_storage._store["product:ctv-premium-sports"] = {
@@ -544,7 +544,7 @@ class TestRestSurface:
         and the stored negotiation converges to accepted at 28."""
         mock_storage._store["proposal:prop-lb2"] = {
             "proposal_id": "prop-lb2",
-            "buyer_key": "agency:agency-1",
+            "negotiation_owner": "agency:agency-1",
             "product_id": "ctv-premium-sports",
         }
         mock_storage._store["product:ctv-premium-sports"] = {

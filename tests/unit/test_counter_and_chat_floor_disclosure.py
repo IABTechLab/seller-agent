@@ -621,9 +621,9 @@ class TestRestNegotiationResponseIsBuyerFacing:
             floor_price=FLOOR_PRICE,
         )
 
-        history.buyer_key = buyer_context.get_pricing_key()
+        history.negotiation_owner = buyer_context.get_pricing_key()
         mock_storage = AsyncMock()
-        mock_storage.get_proposal.return_value = {"buyer_key": history.buyer_key}
+        mock_storage.get_proposal.return_value = {"negotiation_owner": history.negotiation_owner}
         mock_storage.get_negotiation.return_value = history.model_dump(mode="json")
         with (
             patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),

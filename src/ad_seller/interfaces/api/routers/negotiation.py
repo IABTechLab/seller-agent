@@ -128,6 +128,7 @@ async def get_negotiation_status(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    await negotiation_service.verify_negotiation_owner(proposal_id, buyer_context)
     return await negotiation_service.get_negotiation_status(proposal_id)
 
 
@@ -196,9 +197,12 @@ async def post_negotiation_message(
             ),
         )
 
-    await negotiation_service.verify_negotiation_owner(proposal_id, buyer_context)
+    owner = await negotiation_service.verify_negotiation_owner(proposal_id, buyer_context)
 
     buyer_price = cm.money_to_float(message.buyer_price)
+    currency_detail = cm.foreign_currency_detail(message.buyer_price, "buyer_price")
+    if currency_detail:
+        raise HTTPException(status_code=400, detail=currency_detail)
 
     # Idempotency (FD-12): every negotiation message — priced or terminal —
     # requires idempotency_key on the wire. Scoped per buyer (mirrors
@@ -210,9 +214,7 @@ async def post_negotiation_message(
     # re-apply a terminal move.
     from ....storage.factory import get_storage
 
-    idem_storage_key = (
-        f"idempotency:negotiation:{buyer_context.get_pricing_key()}:{message.idempotency_key}"
-    )
+    idem_storage_key = f"idempotency:negotiation:{owner}:{message.idempotency_key}"
     payload_hash = cm.request_payload_hash(
         message.model_dump(mode="json", exclude={"idempotency_key"})
     )

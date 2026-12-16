@@ -117,7 +117,7 @@ def _stored_proposal(proposal_id=PROPOSAL_ID, product_id=PRODUCT_ID):
         "start_date": "2026-04-01",
         "end_date": "2026-04-30",
         "buyer_id": "buyer-1",
-        "buyer_key": "advertiser:adv-test-1",
+        "negotiation_owner": "agency:agency-test-1|advertiser:adv-test-1|seat:seat-test-1",
     }
 
 
@@ -179,7 +179,10 @@ def _buyer_context(buyer_tier="advertiser"):
     from ad_seller.interfaces.api.deps import _build_buyer_context
 
     context = _build_buyer_context(
-        buyer_tier=buyer_tier, agency_id="agency-test-1", advertiser_id="adv-test-1"
+        buyer_tier=buyer_tier,
+        agency_id="agency-test-1",
+        advertiser_id="adv-test-1",
+        seat_id="seat-test-1",
     )
     context.authentication_method = "api_key"
     return context
@@ -245,7 +248,10 @@ def client():
 def _seed_negotiable(mock_storage):
     """Quote + product + proposal, the state a proposal-led buyer negotiates from."""
     mock_storage._store[f"quote:{QUOTE_ID}"] = _available_quote()
-    mock_storage._store[f"quote_history:{QUOTE_ID}"] = {"buyer_id": "advertiser:adv-test-1"}
+    mock_storage._store[f"quote_history:{QUOTE_ID}"] = {
+        "buyer_id": "advertiser:adv-test-1",
+        "negotiation_owner": "agency:agency-test-1|advertiser:adv-test-1|seat:seat-test-1",
+    }
     mock_storage._store[f"product:{PRODUCT_ID}"] = _stored_product()
     mock_storage._store[f"proposal:{PROPOSAL_ID}"] = _stored_proposal()
 

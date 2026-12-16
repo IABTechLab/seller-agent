@@ -155,16 +155,13 @@ The negotiation engine emits three event types:
 - `negotiation.round` --- After each round, with round number, action, and prices
 - `negotiation.concluded` --- When the negotiation reaches `accepted` or `rejected` status
 
+## Negotiation ownership
 
-## Negotiation mutations require the submitting buyer.
+Use a seller-issued buyer API key for negotiation status, counters, accepts
+and rejects. A replacement key must have the same agency, advertiser and seat.
+The seller checks this identity before returning a stored response. Sharing
+an advertiser or a pricing key does not grant access.
 
-Proposal-led counters, accepts and rejects require the seller-issued buyer API
-key associated with the proposal. The server stores that verified identity
-separately from the request's informational `buyer_id`. Idempotent replays use
-the same ownership check before returning a saved response.
-
-Older proposal records lack verified ownership. Their request-supplied
-`buyer_id` and a quote named in a negotiation message cannot safely establish
-it. Such mutations return 404. Submit a new proposal with the buyer's key.
-Older quote-led negotiations can recover ownership from the quote's original
-issuance history. A different buyer cannot mutate or resume that negotiation.
+A proposal or quote without a verified owner cannot establish ownership
+from a request body or a newly supplied quote. If a legacy negotiation
+returns 404, start again with a new proposal or quote under the buyer's key.

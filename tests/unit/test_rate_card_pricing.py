@@ -468,7 +468,10 @@ class TestNegotiationAnchorReflectsOverride:
         mock_storage._store["rate_card:current"] = _rate_card(
             [{"inventory_type": "ctv", "base_cpm": 50.0}]
         )
-        mock_storage._store["quote_history:qt-neg1"] = {"buyer_id": "agency:rate-card-buyer"}
+        mock_storage._store["quote_history:qt-neg1"] = {
+            "buyer_id": "agency:rate-card-buyer",
+            "negotiation_owner": "agency:rate-card-buyer",
+        }
         mock_storage._store["quote:qt-neg1"] = {
             "quote_id": "qt-neg1",
             "product": {"product_id": "ctv-premium-sports"},
@@ -496,7 +499,10 @@ class TestNegotiationAnchorReflectsOverride:
         mock_storage._store["rate_card:current"] = _rate_card(
             [{"inventory_type": "ctv", "base_cpm": 5.0}]
         )
-        mock_storage._store["quote_history:qt-neg2"] = {"buyer_id": "agency:rate-card-buyer"}
+        mock_storage._store["quote_history:qt-neg2"] = {
+            "buyer_id": "agency:rate-card-buyer",
+            "negotiation_owner": "agency:rate-card-buyer",
+        }
         mock_storage._store["quote:qt-neg2"] = {
             "quote_id": "qt-neg2",
             "product": {"product_id": "ctv-premium-sports"},
@@ -521,7 +527,10 @@ class TestNegotiationAnchorReflectsOverride:
             "base_cpm": 35.0,
             "floor_cpm": 20.0,
         }
-        mock_storage._store["quote_history:qt-neg3"] = {"buyer_id": "agency:rate-card-buyer"}
+        mock_storage._store["quote_history:qt-neg3"] = {
+            "buyer_id": "agency:rate-card-buyer",
+            "negotiation_owner": "agency:rate-card-buyer",
+        }
         mock_storage._store["quote:qt-neg3"] = {
             "quote_id": "qt-neg3",
             "product": {"product_id": "ctv-premium-sports"},
@@ -558,7 +567,10 @@ class TestNegotiationAnchorReflectsOverride:
         mock_storage._store["rate_card:current"] = _rate_card(
             [{"inventory_type": "ctv", "base_cpm": -5.0}]
         )
-        mock_storage._store["quote_history:qt-neg4"] = {"buyer_id": "agency:rate-card-buyer"}
+        mock_storage._store["quote_history:qt-neg4"] = {
+            "buyer_id": "agency:rate-card-buyer",
+            "negotiation_owner": "agency:rate-card-buyer",
+        }
         mock_storage._store["quote:qt-neg4"] = {
             "quote_id": "qt-neg4",
             "product": {"product_id": "ctv-premium-sports"},

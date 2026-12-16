@@ -443,7 +443,10 @@ class TestQuoteLedNegotiation:
         product instead of 404ing."""
         quote = _available_quote()
         mock_storage._store[f"quote:{quote['quote_id']}"] = quote
-        mock_storage._store[f"quote_history:{quote['quote_id']}"] = {"buyer_id": "agency:agency-1"}
+        mock_storage._store[f"quote_history:{quote['quote_id']}"] = {
+            "buyer_id": "agency:agency-1",
+            "negotiation_owner": "agency:agency-1",
+        }
         mock_storage._store["product:ctv-premium-sports"] = {
             "product_id": "ctv-premium-sports",
             "base_cpm": 35.0,
@@ -476,7 +479,10 @@ class TestQuoteLedNegotiation:
         negotiation (was a 400 unsupported_capability)."""
         quote = _available_quote()
         mock_storage._store[f"quote:{quote['quote_id']}"] = quote
-        mock_storage._store[f"quote_history:{quote['quote_id']}"] = {"buyer_id": "agency:agency-1"}
+        mock_storage._store[f"quote_history:{quote['quote_id']}"] = {
+            "buyer_id": "agency:agency-1",
+            "negotiation_owner": "agency:agency-1",
+        }
         mock_storage._store["product:ctv-premium-sports"] = {
             "product_id": "ctv-premium-sports",
             "base_cpm": 35.0,
@@ -520,7 +526,10 @@ class TestTerminalMovePersistence:
         neg["rounds"] = neg["rounds"][:1]
         neg["completed_at"] = None
         mock_storage._store[f"quote:{quote['quote_id']}"] = quote
-        mock_storage._store[f"quote_history:{quote['quote_id']}"] = {"buyer_id": "agency:agency-1"}
+        mock_storage._store[f"quote_history:{quote['quote_id']}"] = {
+            "buyer_id": "agency:agency-1",
+            "negotiation_owner": "agency:agency-1",
+        }
         mock_storage._store[f"negotiation:{quote['quote_id']}"] = neg
 
         with (
@@ -557,7 +566,10 @@ class TestBookingHonorsNegotiation:
         agreed price, not the stale quoted price."""
         quote = _available_quote()
         mock_storage._store[f"quote:{quote['quote_id']}"] = quote
-        mock_storage._store[f"quote_history:{quote['quote_id']}"] = {"buyer_id": "agency:agency-1"}
+        mock_storage._store[f"quote_history:{quote['quote_id']}"] = {
+            "buyer_id": "agency:agency-1",
+            "negotiation_owner": "agency:agency-1",
+        }
         mock_storage._store[f"negotiation:{quote['quote_id']}"] = _accepted_negotiation(
             quote["quote_id"], agreed=24.0
         )
@@ -577,7 +589,10 @@ class TestBookingHonorsNegotiation:
         quote with NO negotiation books at the quoted price."""
         quote = _available_quote()
         mock_storage._store[f"quote:{quote['quote_id']}"] = quote
-        mock_storage._store[f"quote_history:{quote['quote_id']}"] = {"buyer_id": "agency:agency-1"}
+        mock_storage._store[f"quote_history:{quote['quote_id']}"] = {
+            "buyer_id": "agency:agency-1",
+            "negotiation_owner": "agency:agency-1",
+        }
 
         request = MagicMock()
         request.quote_id = quote["quote_id"]
@@ -597,7 +612,10 @@ class TestBookingHonorsNegotiation:
         neg["rounds"] = neg["rounds"][:1]
         neg["completed_at"] = None
         mock_storage._store[f"quote:{quote['quote_id']}"] = quote
-        mock_storage._store[f"quote_history:{quote['quote_id']}"] = {"buyer_id": "agency:agency-1"}
+        mock_storage._store[f"quote_history:{quote['quote_id']}"] = {
+            "buyer_id": "agency:agency-1",
+            "negotiation_owner": "agency:agency-1",
+        }
         mock_storage._store[f"negotiation:{quote['quote_id']}"] = neg
 
         request = MagicMock()

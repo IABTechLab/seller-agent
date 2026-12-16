@@ -77,7 +77,5 @@ CMD ["uvicorn", "ad_seller.interfaces.api.main:app", \
      "--host", "0.0.0.0", \
      "--port", "8000", \
      "--workers", "2", \
-     "--loop", "uvloop", \
      "--access-log"]
-# Note: uvloop is optional; remove --loop uvloop if not installed
 

@@ -399,7 +399,8 @@ class TestFallbackPersistence:
                 assert f"proposal:{proposal_id}" in mock_storage._store
                 assert "product:ctv-premium-sports" in mock_storage._store
                 assert (
-                    mock_storage._store[f"proposal:{proposal_id}"]["buyer_key"] == "agency:agency-1"
+                    mock_storage._store[f"proposal:{proposal_id}"]["negotiation_owner"]
+                    == "agency:agency-1"
                 )
 
                 # Cold continuation: a counter on the REST surface opens a
@@ -421,4 +422,4 @@ class TestFallbackPersistence:
         stored_history = mock_storage._store.get(f"negotiation:{proposal_id}")
         assert stored_history is not None
         assert stored_history["status"] == "active"
-        assert stored_history["buyer_key"] == "agency:agency-1"
+        assert stored_history["negotiation_owner"] == "agency:agency-1"

@@ -69,7 +69,7 @@ def mock_storage():
     AsyncMock attribute returns a truthy Mock, not None, which breaks its
     "no stored negotiation" no-op path.
     """
-    store = {"proposal:prop-1": {"buyer_key": "agency:agency-1"}}
+    store = {"proposal:prop-1": {"negotiation_owner": "agency:agency-1"}}
     storage = AsyncMock()
     storage.get = AsyncMock(side_effect=lambda k: store.get(k))
     storage.set = AsyncMock(side_effect=lambda k, v, ttl=None: store.__setitem__(k, v))
@@ -151,7 +151,7 @@ class TestSharedNegotiationMessage:
 
     async def test_reject_records_terminal_round(self, client, mock_storage):
         """A walk-away is recorded as a terminal round, not silently dropped."""
-        mock_storage._store["proposal:neg-9"] = {"buyer_key": "agency:agency-1"}
+        mock_storage._store["proposal:neg-9"] = {"negotiation_owner": "agency:agency-1"}
         status_data = {
             "negotiation_id": "neg-9",
             "status": "active",
