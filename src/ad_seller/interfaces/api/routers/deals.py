@@ -19,6 +19,7 @@ import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from iab_agentic_primitives.primitives import DealStatus
 from iab_agentic_primitives.protocol import DealBookingRequest, DealBookingResponse
 
@@ -118,6 +119,13 @@ async def book_deal(
     (403 ``buyer_mismatch`` / ``buyer_tier_mismatch`` otherwise). A quote
     priced at the PUBLIC tier (no identity asserted at quote time) has
     nothing buyer-specific to steal, so any authenticated buyer may book it.
+
+    **Approval gate:** a booking whose gross value (final CPM x
+    impressions / 1000) reaches ``APPROVAL_REQUIRED_ABOVE_VALUE``, or that
+    the opt-in gate covers, is held for a human decision: HTTP 202 with
+    ``status: pending_approval`` and an ``approval_id``, no deal minted.
+    Re-submit the booking after approval; a rejected booking is a 409
+    ``booking_rejected``.
 
     **Idempotency (FD-12):** the request carries a required
     ``idempotency_key``. A replay with a key already used for an identical
@@ -284,21 +292,30 @@ async def book_deal(
 
     from ....services.deal_lifecycle_service import owner_key
 
+    async def release_claim() -> None:
+        if claim is None:
+            return
+        try:
+            if await storage.get(idem_storage_key) == claim:
+                await storage.delete(idem_storage_key)
+        except Exception as release_error:
+            logger.warning(
+                "Could not release the idempotency claim for quote %s (%s); it expires in %ss",
+                request.quote_id,
+                type(release_error).__name__,
+                _IDEMPOTENCY_CLAIM_TTL_SECONDS,
+            )
+
     try:
         result = await deal_service.book_deal(internal_request, buyer_id=owner_key(api_key_record))
     except BaseException:
-        if claim is not None:
-            try:
-                if await storage.get(idem_storage_key) == claim:
-                    await storage.delete(idem_storage_key)
-            except Exception as release_error:
-                logger.warning(
-                    "Could not release the idempotency claim for quote %s (%s); it expires in %ss",
-                    request.quote_id,
-                    type(release_error).__name__,
-                    _IDEMPOTENCY_CLAIM_TTL_SECONDS,
-                )
+        await release_claim()
         raise
+    if result.get("status") == "pending_approval":
+        # Held by the approval gate: no deal exists yet, so the key is freed
+        # and the buyer re-submits the same booking once the operator decides.
+        await release_claim()
+        return JSONResponse(status_code=202, content=result)
 
     try:
         await storage.set(
@@ -419,6 +436,10 @@ async def create_deal_from_template(
     against the floor price, and auto-books the deal if acceptable.
 
     Returns 201 with the created deal on success.
+    Returns 202 ``pending_approval`` with an ``approval_id`` when the
+    approval gate holds the booking (same rules as ``POST /api/v1/deals``);
+    nothing is minted, and re-submitting the same request after approval
+    books it. A rejected booking is a 409 ``booking_rejected``.
     Returns 422 when max_cpm is below the seller's floor price, including
     the seller's minimum price in the response.
     Returns 401 for unauthenticated requests.
@@ -458,7 +479,11 @@ async def create_deal_from_template(
         agent_url=request.agent_url,
     )
 
-    deal_data = await deal_service.create_deal_from_template(request, context, catalog)
+    deal_data = await deal_service.create_deal_from_template(
+        request, context, catalog, api_key_id=getattr(api_key_record, "key_id", None)
+    )
+    if deal_data.get("status") == "pending_approval":
+        return JSONResponse(status_code=202, content=deal_data)
 
     return DealFromTemplateResponse(
         deal_id=deal_data["deal_id"],

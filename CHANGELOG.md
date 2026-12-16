@@ -100,6 +100,20 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   orphaned worker thread (CrewAI has no cancellation API). Budget <= 0
   still means "no bound" and always runs the crew; wire answers on the
   timeout path are unchanged.
+- Booking a deal now goes through the approval gate (#129). A quote
+  booking (`POST /api/v1/deals`, bulk create) or a template booking
+  (`POST /api/v1/deals/from-template`, MCP `create_deal_from_template`)
+  whose gross value reaches `APPROVAL_REQUIRED_ABOVE_VALUE`, or that
+  `deal_booking` in `APPROVAL_REQUIRED_FLOWS` covers, is held: HTTP 202
+  `status: pending_approval` with an `approval_id`, and no deal is minted.
+  The buyer re-submits once an operator approves; a rejection is a 409
+  `booking_rejected`. An approval covers the exact terms it was raised for
+  and is held per buyer: a template approval belongs to the buyer identity
+  that raised it (agency, advertiser and seat), so another agency buying
+  for the same advertiser needs its own. **Upgrade impact:** a buyer that
+  does not expect a 202 from booking will treat a held booking as failed or
+  drop it; use buyer-agent#160 or later, which keeps the hold and
+  re-submits it with the same idempotency key.
 - **A negotiated price now actually books.** Booking looked for an accepted
   negotiation with `get_negotiation(quote_id)`, which only ever hit for a
   quote-led negotiation, since that one happens to be stored under the quote

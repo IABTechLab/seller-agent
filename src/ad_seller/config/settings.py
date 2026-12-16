@@ -24,6 +24,7 @@ _ENV_FILE = find_dotenv(usecwd=True)
 # reject it; add a name here in the same change that starts reading it.
 APPROVAL_FLOWS: dict[str, str] = {
     "proposal_decision": "a proposal's accept/counter decision (proposal and negotiation flows)",
+    "deal_booking": "booking a deal from a quote, bulk create or a template",
 }
 
 
