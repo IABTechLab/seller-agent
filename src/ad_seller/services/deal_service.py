@@ -271,6 +271,40 @@ async def _claim_quote(
     return bool(await storage.compare_and_set(f"quote:{quote_id}", as_read, claimed))
 
 
+async def _release_quote_claim(
+    storage: Any,
+    quote_id: str,
+    claimed: dict[str, Any],
+    as_read: dict[str, Any],
+    deal_id: str,
+) -> None:
+    """Return a quote claimed for a failed booking to the state it was read in.
+
+    Never raises, so the booking's own error is what the caller sees. A quote
+    that could not be restored is logged with the state found in storage, so
+    an operator can repair a quote left booked for a deal that does not exist.
+    """
+    try:
+        if await _claim_quote(storage, quote_id, claimed, as_read):
+            return
+        current = await storage.get_quote(quote_id)
+        logger.warning(
+            "Quote %s could not be restored after booking deal %s failed; "
+            "stored status=%s deal_id=%s",
+            quote_id,
+            deal_id,
+            current.get("status") if current else "missing",
+            current.get("deal_id") if current else None,
+        )
+    except Exception as undo_error:
+        logger.warning(
+            "Could not undo the claim on quote %s for deal %s (%s)",
+            quote_id,
+            deal_id,
+            type(undo_error).__name__,
+        )
+
+
 async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, Any]:
     """Book a deal from a previously issued quote (``DealBookingRequestModel``).
 
@@ -451,13 +485,12 @@ async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, A
         # `honor_audience_plan_snapshot()` can read them at fulfillment time.
         await storage.set_deal(deal_id, deal_data)
     except BaseException:
+        await _release_quote_claim(storage, request.quote_id, quote, as_read, deal_id)
         try:
-            await _claim_quote(storage, request.quote_id, quote, as_read)
             await storage.delete(f"deal:{deal_id}")
         except Exception as undo_error:
             logger.warning(
-                "Could not undo the claim on quote %s for deal %s (%s)",
-                request.quote_id,
+                "Could not remove deal %s after its booking failed (%s)",
                 deal_id,
                 type(undo_error).__name__,
             )
@@ -906,7 +939,7 @@ async def bulk_deal_operations(
                     await storage.set_quote(op.quote_id, quote)
                     await storage.set_deal(deal_id, deal_data)
                 except Exception:
-                    await _claim_quote(storage, op.quote_id, quote, as_read)
+                    await _release_quote_claim(storage, op.quote_id, quote, as_read, deal_id)
                     raise
                 await _emit_deal_created(deal_data, source="bulk")
 

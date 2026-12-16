@@ -139,6 +139,12 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- A booking that fails after claiming its quote (#204) now logs a warning
+  when the quote can't be returned to `available` because it changed in the
+  meantime. The warning names the quote and deal and gives the stored
+  status and `deal_id`, so an operator can repair a quote left booked for a
+  deal that doesn't exist. Previously this was silent. Bulk create now also
+  reports the booking's own error when the undo fails, not the undo's.
 - Deal export, push and migration now read every stored deal's price
   (#135). Curated deals (stored as flat `total_cpm`) were exported at 0
   in the TTD, Amazon, Xandr and DV360 formats, pushed to buyers as a $0
