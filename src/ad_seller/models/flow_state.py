@@ -14,6 +14,7 @@ from typing import Any, Optional
 from pydantic import BaseModel, Field
 
 from .core import DealType, PricingModel
+from .currency import seller_currency
 from .pricing_type import PricingType
 
 
@@ -53,7 +54,7 @@ class ProductDefinition(BaseModel):
     ad_product_targeting: Optional[dict[str, Any]] = None
     minimum_impressions: int = 10000
     maximum_impressions: Optional[int] = None
-    currency: str = "USD"
+    currency: str = Field(default_factory=seller_currency)
 
     # UCP audience capabilities (added for audience validation)
     audience_capabilities: list[str] = Field(
@@ -178,7 +179,7 @@ class PricingDecision(BaseModel):
     tier_discount: float = 0.0
     volume_discount: float = 0.0
     final_price: float
-    currency: str = "USD"
+    currency: str = Field(default_factory=seller_currency)
     pricing_model: PricingModel = PricingModel.CPM
 
     # Context
@@ -208,7 +209,7 @@ class DealOutput(BaseModel):
     # Deal terms
     price: float
     pricing_model: PricingModel
-    currency: str = "USD"
+    currency: str = Field(default_factory=seller_currency)
 
     # For PG deals
     guaranteed_impressions: Optional[int] = None
