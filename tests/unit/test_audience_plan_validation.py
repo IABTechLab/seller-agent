@@ -16,6 +16,7 @@ Covers proposal §5.7 layers 2-3 + §5.1 Step 2:
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import sys
 from types import ModuleType
@@ -450,7 +451,9 @@ def http_client():
         "_FakeStorage",
         (),
         {
-            "get_quote": staticmethod(lambda qid: _async_return(store.get(f"quote:{qid}"))),
+            "get_quote": staticmethod(
+                lambda qid: _async_return(copy.deepcopy(store.get(f"quote:{qid}")))
+            ),
             "set_quote": staticmethod(
                 lambda qid, data, ttl=None: _async_set(store, f"quote:{qid}", data)
             ),
@@ -460,6 +463,17 @@ def http_client():
             # the negotiation_by_quote pointer before reading the record.
             "get": staticmethod(lambda key: _async_return(store.get(key))),
             "set": staticmethod(lambda key, value, ttl=None: _async_set(store, key, value)),
+            "set_if_absent": staticmethod(
+                lambda key, value, ttl=None: _async_return(
+                    key not in store and not store.__setitem__(key, value)
+                )
+            ),
+            "compare_and_set": staticmethod(
+                lambda key, old, new: _async_return(
+                    store.get(key) == old and not store.__setitem__(key, new)
+                )
+            ),
+            "delete": staticmethod(lambda key: _async_return(store.pop(key, None) is not None)),
             # Booking consults negotiation state; none stored here.
             "get_negotiation": staticmethod(
                 lambda pid: _async_return(store.get(f"negotiation:{pid}"))
