@@ -220,7 +220,9 @@ class TestDealRequestFlowE2E:
         class FrozenDatetime(datetime):
             @classmethod
             def utcnow(cls):
-                return cls(2026, 12, 15)
+                # Far in the future: booking checks the quote's expiry
+                # against the real clock, so a past date would expire it.
+                return cls(2098, 12, 15)
 
         # Default flight dates now come from the quote service (the same
         # defaults as POST /api/v1/quotes), not from the chat flow.
@@ -232,8 +234,8 @@ class TestDealRequestFlowE2E:
 
         result = await self._run_steps("I want to create a CTV deal", buyer_context=ctx)
 
-        assert result["deal"]["flight_start"] == "2026-12-15"
-        assert result["deal"]["flight_end"] == "2027-01-14"
+        assert result["deal"]["flight_start"] == "2098-12-15"
+        assert result["deal"]["flight_end"] == "2099-01-14"
 
 
 # ============================================================================
