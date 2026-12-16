@@ -163,22 +163,17 @@ class DealGenerationFlow(Flow[DealGenerationState]):
 
         deal = self.state.deal_output
 
-        # OpenRTB 2.5 compatible deal parameters
-        self.state.openrtb_deal_params = {
-            "id": deal.deal_id,
-            "bidfloor": deal.floor_price or deal.price,
-            "bidfloorcur": deal.currency,
-            "at": 1 if deal.deal_type == DealType.PRIVATE_AUCTION else 3,  # 1=first-price, 3=fixed
-            "wseat": [],  # Allowed buyer seats (empty = all)
-            "wadomain": [],  # Allowed advertiser domains
-        }
+        from ..services.deals_api import build_openrtb_deal_params
 
-        # Add PG-specific fields
-        if deal.deal_type == DealType.PROGRAMMATIC_GUARANTEED:
-            self.state.openrtb_deal_params["ext"] = {
-                "guaranteed": True,
-                "impressions": deal.guaranteed_impressions,
-            }
+        self.state.openrtb_deal_params = build_openrtb_deal_params(
+            deal.deal_id,
+            deal.deal_type,
+            deal.floor_price or deal.price,
+            currency=deal.currency,
+            guaranteed_impressions=deal.guaranteed_impressions,
+            seat_ids=self.state.proposal_data.get("wseat"),
+            advertiser_domains=self.state.proposal_data.get("wadomain"),
+        )
 
     @listen(generate_openrtb_params)
     async def register_deal(self) -> None:
@@ -208,6 +203,9 @@ class DealGenerationFlow(Flow[DealGenerationState]):
             payload={
                 "deal_type": self.state.deal_output.deal_type.value,
                 "price": self.state.deal_output.price,
+                "product_id": self.state.deal_output.product_id,
+                "flight_start": self.state.deal_output.flight_start,
+                "flight_end": self.state.deal_output.flight_end,
             },
         )
 
@@ -262,6 +260,9 @@ class DealGenerationFlow(Flow[DealGenerationState]):
             "deal_id": self.state.deal_output.deal_id if self.state.deal_output else None,
             "deal_type": self.state.deal_output.deal_type.value if self.state.deal_output else None,
             "price": self.state.deal_output.price if self.state.deal_output else None,
+            "product_id": self.state.deal_output.product_id if self.state.deal_output else None,
+            "flight_start": self.state.deal_output.flight_start if self.state.deal_output else None,
+            "flight_end": self.state.deal_output.flight_end if self.state.deal_output else None,
             "pricing_model": "CPM",
             "openrtb_params": self.state.openrtb_deal_params,
             "activation_instructions": {
