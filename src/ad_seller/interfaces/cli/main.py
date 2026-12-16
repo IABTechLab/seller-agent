@@ -32,8 +32,10 @@ console = Console()
 
 
 def _fmt_cpm(value) -> str:
-    """Format a CPM for display; unpriced products show 'on request'."""
-    return f"${value:.2f}" if value is not None else "on request"
+    """Format a CPM in the seller currency; unpriced products show 'on request'."""
+    from ...models.currency import format_price, seller_currency
+
+    return format_price(value, seller_currency()) if value is not None else "on request"
 
 
 @app.command()
@@ -173,10 +175,10 @@ def price(
 
     console.print(Panel(f"Pricing for [cyan]{product.name}[/cyan]", title="Pricing"))
     console.print(f"Buyer Tier: [yellow]{context.effective_tier.value}[/yellow]")
-    console.print(f"Base Price: ${pricing['base_price']:.2f} CPM")
+    console.print(f"Base Price: {_fmt_cpm(pricing['base_price'])} CPM")
     console.print(f"Tier Discount: {pricing['tier_discount'] * 100:.0f}%")
     console.print(f"Volume Discount: {pricing['volume_discount'] * 100:.1f}%")
-    console.print(f"[green]Final Price: ${pricing['final_price']:.2f} CPM[/green]")
+    console.print(f"[green]Final Price: {_fmt_cpm(pricing['final_price'])} CPM[/green]")
     console.print(f"\nRationale: {pricing['rationale']}")
 
 

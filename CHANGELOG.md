@@ -171,7 +171,10 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   seller approval is reported as held, with its quote and approval ids.
   `POST /sessions` now sets the buyer tier with `_verified_buyer_context`,
   so identity given only in the request body can browse but not book.
-  CLI `chat` takes `--agency`, `--advertiser` and `--seat`.
+  CLI `chat` takes `--agency`, `--advertiser` and `--seat`. Chat replies and
+  the CLI `catalog` and `price` commands show prices in the seller currency
+  (`13.50 GBP CPM`) instead of always `$`, and chat reads offers written that
+  way.
 - **Chat sessions belong to the API key that opened them.** Anyone could
   list every session (`GET /sessions`), read it, post into it or close it
   without a key, so anyone could have booked deals as that buyer now that

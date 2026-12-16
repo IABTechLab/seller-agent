@@ -23,6 +23,7 @@ from crewai.flow.flow import Flow, listen, start
 from ..config import get_settings
 from ..models.buyer_identity import AccessTier, BuyerContext, BuyerIdentity
 from ..models.core import DealType, PricingModel
+from ..models.currency import format_price
 from ..models.flow_state import (
     DealOutput,
     ExecutionStatus,
@@ -543,7 +544,7 @@ class DealRequestFlow(Flow[DealRequestState]):
 **Deal ID**: `{deal.deal_id}`
 **Deal Type**: {_DEAL_TYPE_LABELS.get(deal.deal_type, deal.deal_type.value)}
 **Product**: {parsed.get("product_name", deal.product_id)} (`{deal.product_id}`)
-**Price**: ${deal.price:.2f} CPM ({deal.currency})
+**Price**: {format_price(deal.price, deal.currency)} CPM
 **Volume**: {volume}
 **Flight**: {deal.flight_start} to {deal.flight_end}
 
@@ -575,7 +576,7 @@ Need help? Contact your account manager or reply to this message.
 **Pricing Information**
 
 **Product**: {product_name} (`{product_id}`)
-**Your Rate**: ${pricing.final_price:.2f} CPM
+**Your Rate**: {format_price(pricing.final_price, pricing.currency)} CPM
 **Pricing Tier**: {pricing.buyer_tier.title()}
 
 {pricing.rationale}
