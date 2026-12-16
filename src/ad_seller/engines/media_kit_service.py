@@ -183,6 +183,11 @@ class AudienceFilter(BaseModel):
         return True
 
 
+def _package_from_storage(data: dict[str, Any]) -> Package:
+    """A stored package. Records stored without a currency were priced in USD."""
+    return Package(**{**data, "currency": data.get("currency") or "USD"})
+
+
 class MediaKitService:
     """Service for package management and tier-gated inventory discovery.
 
@@ -235,7 +240,11 @@ class MediaKitService:
     async def get_package_public(self, package_id: str) -> Optional[PublicPackageView]:
         """Get a single package as public view."""
         package = await self._load_package(package_id)
-        if not package or package.status != PackageStatus.ACTIVE:
+        if (
+            not package
+            or package.status != PackageStatus.ACTIVE
+            or not self._in_seller_currency(package)
+        ):
             return None
         return self._to_public_view(package)
 
@@ -246,7 +255,11 @@ class MediaKitService:
     ) -> Optional[AuthenticatedPackageView]:
         """Get a single package as authenticated view."""
         package = await self._load_package(package_id)
-        if not package or package.status != PackageStatus.ACTIVE:
+        if (
+            not package
+            or package.status != PackageStatus.ACTIVE
+            or not self._in_seller_currency(package)
+        ):
             return None
         return self._to_authenticated_view(package, buyer_context)
 
@@ -492,8 +505,10 @@ class MediaKitService:
         raw_list = await self._storage.list_packages()
         packages = []
         for data in raw_list:
-            pkg = Package(**data)
+            pkg = _package_from_storage(data)
             if pkg.status != PackageStatus.ACTIVE:
+                continue
+            if not self._in_seller_currency(pkg):
                 continue
             if layer and pkg.layer != layer:
                 continue
@@ -508,7 +523,23 @@ class MediaKitService:
         data = await self._storage.get_package(package_id)
         if not data:
             return None
-        return Package(**data)
+        return _package_from_storage(data)
+
+    def _in_seller_currency(self, package: Package) -> bool:
+        """Whether a package is priced in the seller currency.
+
+        A package in another currency is left out of buyer reads and logged,
+        so its price is never shown under a currency it was not set in.
+        """
+        if package.currency == self._pricing.config.default_currency:
+            return True
+        logger.error(
+            "Package %s left out: priced in %s, seller currency is %s",
+            package.package_id,
+            package.currency,
+            self._pricing.config.default_currency,
+        )
+        return False
 
     def _format_price(self, amount: float) -> str:
         return format_price(amount, self._pricing.config.default_currency, 0)

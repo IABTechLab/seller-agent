@@ -139,6 +139,17 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- Remaining currency gaps on a non-USD seller (#206):
+  - A stored package in another currency than `DEFAULT_CURRENCY`, or stored
+    without a currency (those were priced in USD), is left out of package
+    listings, search and detail and logged, instead of being shown under the
+    seller currency. Stored records are not rewritten. Upgrade note: after
+    changing `DEFAULT_CURRENCY`, recreate or re-sync packages to list them.
+  - Prices in currencies with no minor unit (`JPY`, `KRW`, ...) print without
+    decimals (`1200 JPY`, not `1200.00 JPY`).
+  - The activation flow creates ad-server deals in the deal's own currency,
+    and IO line items in the seller currency, instead of the adapters'
+    USD default.
 - Deal export, push and migration now read every stored deal's price
   (#135). Curated deals (stored as flat `total_cpm`) were exported at 0
   in the TTD, Amazon, Xandr and DV360 formats, pushed to buyers as a $0
