@@ -145,6 +145,20 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   whichever ids a given message happened to carry, so a continuation leading
   with a different id continues the same negotiation rather than silently
   restarting it at round one.
+- **Breaking for consumers of `openrtb_params.at`:** OpenRTB `at` follows the
+  deal type everywhere (#158). PG and PD deals are fixed price (`at=3`,
+  `bidfloor` is the deal price) and PA deals are first-price auctions
+  (`at=1`, `bidfloor` is the floor). Quote booking previously emitted the
+  reverse. One builder now serves quote booking, proposal deal generation, the
+  Deals API push and AgentCore direct deals, so `wseat` and `wadomain` are
+  always present (empty means unrestricted) and PG deals carry
+  `ext.guaranteed` and `ext.impressions`. Stored deals are not rewritten:
+  `GET /api/v1/deals/{deal_id}` and the generic DSP export report the `at`
+  their deal type implies, so a stored PA deal that said `at=3` now reads
+  back `at=1`. The push rejects an unknown deal type with 422
+  `invalid_deal_type`. **Upgrade:** a buyer that saved PA deals as fixed
+  price sees them as first-price auctions once it reads them again; refresh
+  stored deal parameters after upgrading.
 - The seller prices in the currency set by `DEFAULT_CURRENCY` (a three-letter
   code, default `USD`) instead of always USD (#177, #183). Products, rate card
   entries, quotes, negotiation rounds and new deals from every booking path
@@ -164,16 +178,6 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
-- Booked deals carry OpenRTB `wseat` / `wadomain` from the booking key's
-  verified `seat_id`, `seat_ids` and `advertiser_domains` (new optional
-  API key fields) instead of always going out open to any seat. Push to
-  buyers, SSP distribution and migration now read those stored lists
-  (top-level `buyer_seat_ids` / `advertiser_domains`, else
-  `openrtb_params`), so a restricted deal stays restricted; a request's
-  `buyer_seat_ids` still overrides the seats. SSP create requests have no
-  advertiser-domain field, so `wadomain` is not sent there. Deals from
-  `POST /api/v1/deals/from-template` and `POST /api/v1/deals/bulk` don't
-  stamp the lists yet and stay open.
 - Deal export, push and migration now read every stored deal's price
   (#135). Curated deals (stored as flat `total_cpm`) were exported at 0
   in the TTD, Amazon, Xandr and DV360 formats, pushed to buyers as a $0
@@ -185,6 +189,20 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   dropped before (the flight was reset to today + 30 days). Request
   overrides (`price` on push, `max_cpm` and the term fields on migrate)
   still take precedence.
+- Booked deals carry OpenRTB `wseat` / `wadomain` from the booking key's
+  verified `seat_id`, `seat_ids` and `advertiser_domains` (new optional
+  API key fields) instead of always going out open to any seat. Push to
+  buyers, SSP distribution and migration now read those stored lists
+  (top-level `buyer_seat_ids` / `advertiser_domains`, else
+  `openrtb_params`), so a restricted deal stays restricted; a request's
+  `buyer_seat_ids` still overrides the seats. SSP create requests have no
+  advertiser-domain field, so `wadomain` is not sent there. Deals from
+  `POST /api/v1/deals/from-template` and `POST /api/v1/deals/bulk` don't
+  stamp the lists yet and stay open.
+  **Upgrade:** keys issued before this release that have a `seat_id` now
+  book deals limited to that seat. If a key's `seat_id` is a label rather
+  than the DSP's buyer seat ID, reissue the key with the real seat ID or
+  without one first, or its deals match no seat and get no bids.
 - The default `DEFAULT_LLM_MODEL` is now `anthropic/claude-sonnet-5-5`.
   The previous default, `anthropic/claude-sonnet-4-5-20250929`, was
   retired on the Anthropic API on 2026-11-30, so every LLM-backed flow on
