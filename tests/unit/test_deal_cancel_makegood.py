@@ -739,55 +739,70 @@ class TestBulkCancelIsOperatorOnly:
 
     OWNER_ID = "agency:ag-2|advertiser:adv-shared"
 
-    async def _bulk(self, client, *operations):
-        return await client.post("/api/v1/deals/bulk", json={"operations": list(operations)})
+    async def _bulk(self, client, *operations, role=None, mock_storage=None):
+        from tests.unit.test_operator_auth import _auth, _seed_key
+
+        headers = {}
+        if role is not None:
+            headers = _auth(_seed_key(mock_storage._store, role=role, key_id=f"k-{role.value}"))
+        return await client.post(
+            "/api/v1/deals/bulk", json={"operations": list(operations)}, headers=headers
+        )
 
     @pytest.mark.parametrize(
-        "caller",
-        [None, AGENCY_X, AGENCY_Y],
-        ids=["anonymous", "owner", "same-advertiser-other-agency"],
+        ("role", "status"),
+        [(None, 401), (ApiKeyRole.BUYER, 403)],
+        ids=["anonymous", "buyer-key"],
     )
-    async def test_non_operator_bulk_cancel_leaves_the_deal(self, client, mock_storage, caller):
+    async def test_non_operator_bulk_cancel_leaves_the_deal(
+        self, client, mock_storage, role, status
+    ):
         _seed(mock_storage, _template_deal(buyer_id=self.OWNER_ID))
-        _as(caller)
 
-        resp = await self._bulk(client, {"action": "cancel", "deal_id": "DEMO-TPL0001"})
+        resp = await self._bulk(
+            client,
+            {"action": "cancel", "deal_id": "DEMO-TPL0001"},
+            role=role,
+            mock_storage=mock_storage,
+        )
 
-        assert resp.status_code == 200, resp.text
-        (result,) = resp.json()["results"]
-        assert result["success"] is False
-        assert "/cancel" in result["error"]
+        assert resp.status_code == status, resp.text
         assert mock_storage._store["deal:DEMO-TPL0001"]["status"] == "confirmed"
 
     async def test_operator_bulk_cancel_cancels(self, client, mock_storage):
         _seed(mock_storage, _template_deal(buyer_id=self.OWNER_ID))
-        _as(OPERATOR)
 
-        resp = await self._bulk(client, {"action": "cancel", "deal_id": "DEMO-TPL0001"})
+        resp = await self._bulk(
+            client,
+            {"action": "cancel", "deal_id": "DEMO-TPL0001"},
+            role=ApiKeyRole.OPERATOR,
+            mock_storage=mock_storage,
+        )
 
+        assert resp.status_code == 200, resp.text
         assert resp.json()["results"][0]["success"] is True
         assert mock_storage._store["deal:DEMO-TPL0001"]["status"] == "cancelled"
 
     async def test_unknown_deal_is_refused_before_lookup(self, client, mock_storage):
-        _as(None)
-
         resp = await self._bulk(client, {"action": "cancel", "deal_id": "DEMO-NOPE"})
 
-        assert "not found" not in resp.json()["results"][0]["error"]
+        assert resp.status_code == 401
+        assert "not found" not in resp.text
 
-    async def test_other_operations_in_the_batch_still_run(self, client, mock_storage):
+    async def test_operator_batch_runs_every_operation(self, client, mock_storage):
         _seed(mock_storage, _template_deal(buyer_id=self.OWNER_ID))
-        _as(AGENCY_X)
 
         resp = await self._bulk(
             client,
             {"action": "update", "deal_id": "DEMO-TPL0001", "notes": "renewed"},
             {"action": "cancel", "deal_id": "DEMO-TPL0001"},
+            role=ApiKeyRole.OPERATOR,
+            mock_storage=mock_storage,
         )
 
-        assert [r["success"] for r in resp.json()["results"]] == [True, False]
+        assert [r["success"] for r in resp.json()["results"]] == [True, True]
         deal = mock_storage._store["deal:DEMO-TPL0001"]
-        assert (deal["notes"], deal["status"]) == ("renewed", "confirmed")
+        assert (deal["notes"], deal["status"]) == ("renewed", "cancelled")
 
     async def test_service_refuses_cancel_unless_allowed(self, mock_storage):
         from ad_seller.services import deal_service

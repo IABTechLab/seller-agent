@@ -44,10 +44,16 @@ from ad_seller.services import catalog_service, quote_service, rate_card_service
 INVALID_CODES = ["euro", "EU", "EURO", "", "   ", "12A", "G B", 123, None, True, ["GBP"], {"c": 1}]
 
 
+# Exercises the anonymous PUBLIC-tier path, which is opt-in.
+pytestmark = pytest.mark.usefixtures("anonymous_buyer_writes")
+
+
 @pytest.fixture
 def seller_currency(monkeypatch):
     """Run the test with a real ``Settings`` whose DEFAULT_CURRENCY is GBP."""
     monkeypatch.setenv("DEFAULT_CURRENCY", "GBP")
+    # The rebuilt Settings must keep the module's keyless-write opt-in.
+    monkeypatch.setenv("ALLOW_ANONYMOUS_BUYER_WRITES", "true")
     get_settings.cache_clear()
     yield "GBP"
     get_settings.cache_clear()

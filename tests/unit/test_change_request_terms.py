@@ -50,6 +50,10 @@ QUOTE_DEAL = {
 }
 
 
+# Exercises the anonymous PUBLIC-tier path, which is opt-in.
+pytestmark = pytest.mark.usefixtures("anonymous_buyer_writes")
+
+
 @pytest.fixture
 def mock_storage():
     store: dict = {}

@@ -22,7 +22,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from iab_agentic_primitives.primitives import DealStatus
 from iab_agentic_primitives.protocol import DealBookingRequest, DealBookingResponse
 
-from ....models.api_key import ApiKeyRole
 from ....services import deal_service
 from .. import contract_mappers as cm
 from .. import deps
@@ -505,10 +504,7 @@ async def bulk_deal_operations(
     deals in a single request. Each operation is processed independently
     and returns per-operation success/failure.
     """
-    results = await deal_service.bulk_deal_operations(
-        request.operations,
-        cancel_allowed=api_key_record is not None and api_key_record.role == ApiKeyRole.OPERATOR,
-    )
+    results = await deal_service.bulk_deal_operations(request.operations, cancel_allowed=True)
 
     result_models = [BulkDealOperationResult(**r) for r in results]
     succeeded = sum(1 for r in result_models if r.success)
