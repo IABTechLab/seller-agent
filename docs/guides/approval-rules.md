@@ -231,7 +231,7 @@ Every path that books a deal applies the same gate:
   through either is honoured by both.
 - `POST /api/v1/deals/from-template` and the MCP `create_deal_from_template`
   tool: a held request answers 202 (the MCP tool returns the same body).
-  The approval is tied to the priced terms (buyer, product, deal type, CPM,
+  The approval is tied to the priced terms (owner, product, deal type, CPM,
   impressions and flight dates as sent); re-submitting the same request after
   approval books one deal, and the approval is then consumed. When the
   request omits `flight_start` or `flight_end`, the dates are resolved (today
@@ -243,8 +243,12 @@ Every path that books a deal applies the same gate:
   does not raise a second one. A rejection works the same way: once an
   operator rejects a request, re-sending it is a 409 `booking_rejected`
   whether its dates are sent or omitted. A re-submit that changes a date
-  raises a new request (202). `buyer` is the pricing key, so another key with
-  the same identity (or another public-tier key) re-submits the same request.
+  raises a new request (202). The owner is the buyer identity the deal is
+  booked under (every identity field: agency, advertiser, seat), or the API
+  key for a key with no identity. Another key with the same identity
+  re-submits the same request; another agency, even one buying for the same
+  advertiser, raises its own. The approval context names the owner, agency
+  and advertiser.
 
   One approval books one deal. A second deal on identical terms needs a new
   request and a new approval, raised only after the first one has booked;
@@ -255,10 +259,12 @@ Every path that books a deal applies the same gate:
 Concurrent bookings of one quote (for example several buyer re-submits after
 an approval) mint exactly one deal; the others get a 409
 `quote_already_booked`. Concurrent re-submits of one approved template
-request book once; the others raise a new approval (202). This is enforced
-by a lock inside one seller process. The storage layer has no
-compare-and-set yet, so a deployment running several worker processes
-against shared storage can still double-book under a race.
+request book once; the others raise a new approval (202). Concurrent held
+requests raise one approval between them. All of this uses the storage
+layer's compare-and-set, so it holds across worker processes sharing one
+store. A request that cannot settle within about two seconds because
+another is raising the same approval gets a retryable 409
+`booking_in_progress`.
 
 Example:
 
