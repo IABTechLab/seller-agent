@@ -329,6 +329,29 @@ def infer_deal_types(inv_type: str) -> list[DealType]:
     }.get(inv_type, [DealType.PREFERRED_DEAL])
 
 
+def items_in_seller_currency(items: list[Any]) -> list[Any]:
+    """Inventory items whose declared currency is the seller's.
+
+    An item that declares no currency is kept and priced in the seller
+    currency. An item declaring another currency, or an invalid code, is
+    left out of the catalog and logged, so its price is never published
+    under the wrong currency.
+    """
+    from ..models.currency import ensure_seller_currency
+
+    kept = []
+    for item in items:
+        declared = (getattr(item, "raw", {}) or {}).get("currency")
+        if declared:
+            try:
+                ensure_seller_currency(declared)
+            except ValueError as exc:
+                logger.error("Inventory item %s left out of the catalog: %s", item.id, exc)
+                continue
+        kept.append(item)
+    return kept
+
+
 def product_from_inventory_item(item: Any) -> Any:
     """Build a ``ProductDefinition`` from an ad server inventory item.
 
@@ -429,7 +452,7 @@ def build_csv_product_catalog() -> dict[str, Any]:
         return build_static_product_catalog()
 
     products: dict[str, Any] = {}
-    for item in items:
+    for item in items_in_seller_currency(items):
         product_def = product_from_inventory_item(item)
         products[product_def.product_id] = product_def
 
@@ -635,6 +658,37 @@ async def get_static_product_catalog() -> dict[str, Any]:
     if products is catalog["products"]:
         return catalog
     return {**catalog, "products": products}
+
+
+async def resolve_product_ids(
+    product_ids: list[str], catalog_products: dict[str, Any], storage: Any
+) -> tuple[list[Any], list[str]]:
+    """Resolve product ids to ProductDefinitions, catalog-first.
+
+    The catalog (static, CSV, or the synced ad-server catalog stored under
+    ``synced_product:*`` keys, none of which ``storage.get_product`` reads)
+    is checked first, then ``storage.get_product`` for products persisted by
+    the negotiation flow (issue #34: storage-only resolution silently
+    produced packages with empty placements). Shared by REST
+    ``POST /packages`` and MCP ``create_package``.
+
+    Returns ``(resolved, unresolved_ids)`` preserving input order.
+    """
+    from ..models.flow_state import ProductDefinition
+
+    resolved: list[Any] = []
+    unresolved: list[str] = []
+    for pid in product_ids:
+        prod = catalog_products.get(pid)
+        if prod is None:
+            data = await storage.get_product(pid)
+            if data:
+                prod = ProductDefinition(**data)
+        if prod is None:
+            unresolved.append(pid)
+        else:
+            resolved.append(prod)
+    return resolved, unresolved
 
 
 def reset_catalog_cache() -> None:

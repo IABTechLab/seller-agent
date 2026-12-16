@@ -98,7 +98,15 @@ def _seed_order(mock_storage, order_id="ORD-TEST001", status="booked"):
         "metadata": {"campaign": "spring-2026"},
         "audit_log": {"order_id": order_id, "transitions": []},
     }
-    mock_storage._store["deal:DEMO-ABC123"] = {"deal_id": "DEMO-ABC123"}
+    mock_storage._store["deal:DEMO-ABC123"] = {
+        "deal_id": "DEMO-ABC123",
+        "deal_type": "PD",
+        "status": "confirmed",
+        "actual_price_cpm": 30.0,
+        "impressions": 5000000,
+        "flight_start": "2026-04-01",
+        "flight_end": "2026-04-30",
+    }
 
 
 # =============================================================================
@@ -218,7 +226,7 @@ class TestCreateChangeRequest:
                         {
                             "field": "flight_start",
                             "old_value": "2026-04-01",
-                            "new_value": "2026-05-01",
+                            "new_value": "2026-04-15",
                         }
                     ],
                 },
