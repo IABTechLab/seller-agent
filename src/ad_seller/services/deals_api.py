@@ -26,7 +26,6 @@ import httpx
 from pydantic import BaseModel, Field
 
 from ..models.currency import seller_currency
-
 from .deal_service import _normalize_deal_type_code
 
 logger = logging.getLogger(__name__)
