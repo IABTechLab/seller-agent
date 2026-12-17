@@ -42,20 +42,22 @@ For commercial fields, `old_value` is optional. When omitted it is filled from t
 
 **POST** `/api/v1/change-requests`
 
+Requires an API key: the seller's operator, or the buyer that booked the order's deal (the same rule as `POST /api/v1/deals/{deal_id}/cancel`). No key → 401 `authentication_required`. Another buyer's key, or any buyer key on a deal with no recorded buyer (deals booked before buyers were recorded, and curated deals), → 403 `buyer_mismatch`, and no change request is created.
+
 ### Request Body
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `idempotency_key` | string | **Yes** | Requester-minted opaque key (UUID recommended). A replay with the same key and body returns the original change request instead of creating a second one; the same key reused with a different body is an `idempotency_conflict` (HTTP 409). Required since [#64](https://github.com/IABTechLab/seller-agent/pull/64). |
+| `idempotency_key` | string | **Yes** | Requester-minted opaque key (UUID recommended). A replay with the same key and body returns the original change request instead of creating a second one; the same key reused with a different body is an `idempotency_conflict` (HTTP 409). Keys are scoped per order and caller, so another caller's key never returns your request. Required since [#64](https://github.com/IABTechLab/seller-agent/pull/64). |
 | `order_id` | string | One of `order_id`, `deal_id` | The order to modify |
 | `deal_id` | string | One of `order_id`, `deal_id` | The deal to modify; resolves to the deal's order. When both are sent they must belong together (`422 order_deal_mismatch`), and a deal with no order is `404 order_not_found` |
 | `change_type` | string | Yes | One of: `flight_dates`, `impressions`, `pricing`, `creative`, `targeting`, `cancellation`, `other` |
 | `diffs` | array | No | List of field-level changes: `{field, old_value, new_value}` |
-| `proposed_values` | object | No | Key-value pairs of proposed new values |
+| `proposed_values` | object | No | Key-value pairs of proposed new values. A `cancellation` may carry `effective_date` (`YYYY-MM-DD`); without it the cancellation takes effect the day it is applied |
 | `reason` | string | No | Explanation for the change |
 | `requested_by` | string | No | Who requested (default: `system`) |
 
-A `flight_start` or `flight_end` diff is checked against the deal's current flight with the [flight date rules](quotes.md#flight-dates): the resulting window can't end before it starts or end in the past, and a changed start can't be in the past (an unchanged start of a running flight can). A violation fails with HTTP 422 `validation_failed` and the reason in `validation_errors`.
+A `flight_start` or `flight_end` diff is checked against the deal's current flight with the [flight date rules](quotes.md#flight-dates): the resulting window can't end before it starts or end in the past, and a changed start can't be in the past (an unchanged start of a running flight can). A window that ends before it starts fails with HTTP 422 `invalid_flight_window`; a date in the past fails with HTTP 422 `validation_failed` and the reason in `validation_errors`.
 
 ### Example: Shift Flight Dates (Minor --- Auto-Approved)
 
@@ -95,7 +97,7 @@ curl -X POST http://localhost:8000/api/v1/change-requests \
   }'
 ```
 
-Every pricing change is classified as `critical` and enters `pending_approval` status. `old_value` must equal the deal's current price.
+Every pricing change is classified as `critical` and enters `pending_approval` status. `old_value` must equal the deal's current price. A new price below the deal's floor (the product's `floor_cpm`, never lower than the seller's global floor) is refused with HTTP 422 `below_floor_price` and no change request is created. The floor is checked again on apply.
 
 ### Validation Errors (422)
 
@@ -163,8 +165,9 @@ Returns **409** if the change request is not in `pending_approval` status.
 Applies an approved change request. Requires an **operator** credential (order mutation) — anonymous → 401, buyer key → 403.
 
 - Commercial diffs are written to the **deal**, in whichever shape it stores them: `terms` and `pricing.final_cpm` for quote-booked deals, flat `flight_*`, `impressions` and `actual_price_cpm` for template and migrated deals. OpenRTB `bidfloor` follows a price change, and `ext.impressions` follows an impression change. The change is appended to the deal's `change_history`.
-- A `cancellation` request sets the deal to `cancelled`.
-- If the deal has stopped trading since the request was approved (cancelled, migrated, expired), the request is refused with HTTP 409 `deal_closed`, nothing changes and the request stays `approved`.
+- A `cancellation` request cancels the whole deal the same way as `POST /api/v1/deals/{deal_id}/cancel` by the operator: on its `effective_date`, or the day it is applied, with the deal's notice window enforced. It records a cancellation on the deal and publishes `deal.cancelled`. An effective date after today shortens the flight to end the day before. A refused cancellation (for example HTTP 422 `cancellation_window` or `effective_date_in_past`) changes nothing and the request stays `approved`. A deal that is already cancelled is left as it is and the request is marked `applied`.
+- A `pricing` request below the deal's current floor is refused with HTTP 422 `below_floor_price`, and the request stays `approved`.
+- If the deal has stopped trading since the request was approved (cancelled, migrated, expired), the request is refused with HTTP 409 `deal_closed`, nothing changes and the request stays `approved`. A `cancellation` request on a cancelled deal is the exception above.
 - If the deal no longer has the values the request was made against (for example, it was partly cancelled after approval), the request is refused with HTTP 409 `stale_change` and nothing changes.
 - Proposed values and diffs are also recorded on the order's metadata, as before.
 - The request is marked `applied` last. If an apply is interrupted after the deal was written, calling apply again finishes the order and the request without changing the deal a second time.

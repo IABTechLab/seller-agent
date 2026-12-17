@@ -556,6 +556,7 @@ class TestChangeRequestByDeal:
         assert await storage.list_change_requests() == []
 
     async def test_deal_without_order_is_404(self, client, storage):
+        _as_operator()
         await storage.set_deal("DEMO-OLD", {"deal_id": "DEMO-OLD", "status": "confirmed"})
 
         resp = await client.post("/api/v1/change-requests", json=self._body(deal_id="DEMO-OLD"))

@@ -45,8 +45,8 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
     for a window that breaks these rules. Previously a past or inverted window
     was booked. On `POST /api/v1/quotes` a value that isn't a date, or has a
     time of day, is still rejected by request validation with 422.
-  - A change request that moves a flight into the past or inverts it gets 422
-    `validation_failed`.
+  - A change request that moves a flight into the past gets 422
+    `validation_failed`; one that inverts it gets 422 `invalid_flight_window`.
   - A proposal with such a window fails when it is received, before pricing
     or deal generation.
 - The seller publishes its configured identity in its supply chain, never a
@@ -227,6 +227,19 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   status and `deal_id`, so an operator can repair a quote left booked for a
   deal that doesn't exist. Previously this was silent. Bulk create now also
   reports the booking's own error when the undo fails, not the undo's.
+- Change requests follow the deal lifecycle (#201). `POST /api/v1/change-requests`
+  now needs an API key, and only the operator or the buyer that booked the
+  deal may file one (401 without a key, 403 `buyer_mismatch` otherwise), as
+  for a cancellation. Idempotency keys are scoped per caller. An approved
+  `cancellation` request now cancels through the same path as
+  `POST /api/v1/deals/{deal_id}/cancel`: it records a cancellation,
+  publishes `deal.cancelled` and enforces the notice window, and it may carry
+  `proposed_values.effective_date`. A `pricing` request below the deal's
+  floor is refused with 422 `below_floor_price`, on create and again on
+  apply. **Upgrade note:** callers that filed change requests without a key
+  must now send one, and a replay of a request filed before the upgrade
+  creates a new request.
+
 - Deal export, push and migration now read every stored deal's price
   (#135). Curated deals (stored as flat `total_cpm`) were exported at 0
   in the TTD, Amazon, Xandr and DV360 formats, pushed to buyers as a $0
