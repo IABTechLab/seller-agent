@@ -282,6 +282,89 @@ class TestQuoteRestoreAfterFailedBooking:
             for r in caplog.records
         )
 
+    async def test_failed_booking_leaves_no_order(self, workers, caplog):
+        request = SimpleNamespace(quote_id=QUOTE_ID, audience_plan=None)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", AsyncMock(side_effect=RuntimeError("disk"))),
+            caplog.at_level("WARNING", logger="ad_seller.services.deal_service"),
+            pytest.raises(RuntimeError, match="disk"),
+        ):
+            await deal_service.book_deal(request)
+
+        assert await workers[0].list_orders() == []
+        assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+
+    async def test_order_is_removed_even_when_the_deal_cleanup_fails(self, workers, caplog):
+        request = SimpleNamespace(quote_id=QUOTE_ID, audience_plan=None)
+        real_delete = workers[0].delete
+
+        async def deal_delete_fails(key):
+            if key.startswith("deal:"):
+                raise OSError("io")
+            return await real_delete(key)
+
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", AsyncMock(side_effect=RuntimeError("disk"))),
+            patch.object(workers[0], "delete", side_effect=deal_delete_fails),
+            caplog.at_level("WARNING", logger="ad_seller.services.deal_service"),
+            pytest.raises(RuntimeError, match="disk"),
+        ):
+            await deal_service.book_deal(request)
+
+        assert await workers[0].list_orders() == []
+        assert any("Could not remove deal" in r.getMessage() for r in caplog.records)
+
+    async def test_failed_order_cleanup_is_logged_and_keeps_the_error(self, workers, caplog):
+        request = SimpleNamespace(quote_id=QUOTE_ID, audience_plan=None)
+        before = await workers[0].get_quote(QUOTE_ID)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", AsyncMock(side_effect=RuntimeError("disk"))),
+            patch.object(workers[0], "delete_order", AsyncMock(side_effect=OSError("io"))),
+            caplog.at_level("WARNING", logger="ad_seller.services.deal_service"),
+            pytest.raises(RuntimeError, match="disk"),
+        ):
+            await deal_service.book_deal(request)
+
+        assert await workers[0].get_quote(QUOTE_ID) == before
+        [message] = [
+            r.getMessage() for r in caplog.records if "Could not remove order" in r.getMessage()
+        ]
+        assert "after booking deal DEMO-" in message and message.endswith("(OSError)")
+
+    async def test_bulk_failed_order_cleanup_keeps_the_error(self, workers, caplog):
+        op = SimpleNamespace(action="create", quote_id=QUOTE_ID, notes=None)
+        before = await workers[0].get_quote(QUOTE_ID)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", AsyncMock(side_effect=RuntimeError("disk"))),
+            patch.object(workers[0], "delete_order", AsyncMock(side_effect=OSError("io"))),
+            caplog.at_level("WARNING", logger="ad_seller.services.deal_service"),
+        ):
+            [result] = await deal_service.bulk_deal_operations([op])
+
+        assert (result["success"], result["error"]) == (False, "disk")
+        assert await workers[0].get_quote(QUOTE_ID) == before
+        assert any("Could not remove order" in r.getMessage() for r in caplog.records)
+
+    async def test_bulk_failed_booking_leaves_no_order(self, workers):
+        op = SimpleNamespace(action="create", quote_id=QUOTE_ID, notes=None)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", AsyncMock(side_effect=RuntimeError("disk"))),
+        ):
+            [result] = await deal_service.bulk_deal_operations([op])
+
+        assert result["success"] is False
+        assert await workers[0].list_orders() == []
+
     async def test_bulk_restores_the_quote(self, workers):
         op = SimpleNamespace(action="create", quote_id=QUOTE_ID, notes=None)
         before = await workers[0].get_quote(QUOTE_ID)

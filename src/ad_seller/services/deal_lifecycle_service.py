@@ -15,6 +15,7 @@ from typing import Any, Optional
 from fastapi import HTTPException
 
 from ..models.api_key import ApiKeyRole
+from . import order_service
 
 GRACE_DAYS = 1
 CLOSED_STATUSES = frozenset({"cancelled", "deprecated", "expired", "completed", "failed"})
@@ -285,6 +286,10 @@ async def cancel_deal(deal_id: str, request: Any, api_key_record: Any) -> dict[s
     deal.setdefault("cancellations", []).append(record)
     deal["updated_at"] = record["recorded_at"]
     await storage.set_deal(deal_id, deal)
+    if deal["status"] == "cancelled":
+        await order_service.close_order_for_deal(
+            storage, deal_id, reason=f"Deal cancelled: {request.reason}", actor=actor
+        )
     await emit_event(
         event_type=EventType.DEAL_CANCELLED,
         deal_id=deal_id,
