@@ -13,6 +13,24 @@ Negotiation is initiated when a buyer submits a counter-offer on a proposal. The
 | POST | `/proposals/{proposal_id}/counter` | Submit a counter-offer |
 | GET | `/proposals/{proposal_id}/negotiation` | Get full negotiation history |
 
+## Booking the agreed price
+
+A booking (`POST /api/v1/deals`) names only a quote, so an agreed price
+reaches the deal through the quote the negotiation concerns:
+
+- **Name the quote on the proposal.** `POST /proposals` takes an optional
+  `quote_id`. If the seller accepts the proposal outright, booking that
+  quote strikes the proposal's price. If the seller counters, the quote is
+  carried into the negotiation, and accepting it later books the agreed
+  price without naming the quote again.
+- **Or name it on a negotiation message.** `POST /api/v1/negotiations/messages`
+  also takes `quote_id`.
+
+The caller must own the quote; another buyer's quote reads as
+`quote_not_found`. A quote for a different product is refused with
+`quote_mismatch`. An agreed price never raises a quote: one at or above
+the quoted price books at the quoted price.
+
 ## Negotiation Strategies
 
 Strategies are mapped from the buyer's access tier:
