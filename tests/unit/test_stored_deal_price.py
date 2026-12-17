@@ -411,6 +411,21 @@ class TestQuoteBookedTerms:
 
         assert (sent.start_date, sent.end_date) == ("2027-01-01", "2027-01-31")
 
+    @pytest.mark.parametrize(
+        "deal, goal",
+        [
+            (_quote_booked(), 1_000_000),
+            ({**_template(), "impressions": 500_000}, 500_000),
+            (_template(), None),
+        ],
+    )
+    async def test_distribute_sends_the_booked_impressions(self, storage, deal, goal):
+        await _seed(storage, deal)
+
+        sent = await _distribute(storage, _distribute_request(deal["deal_id"]))
+
+        assert sent.impressions_goal == goal
+
 
 class TestExplicitZero:
     """Issue #211: ``0`` is an explicit price, only ``None`` means unset."""
@@ -425,6 +440,17 @@ class TestExplicitZero:
         )
 
         assert received[0]["fixed_price_cpm"] == 0
+
+    async def test_push_price_zero_is_labelled_in_the_seller_currency(self, client, storage, buyer):
+        url, received = buyer
+        await _seed(storage, {**_curated(), "currency": "EUR"})
+
+        await client.post(
+            "/api/v1/deals/push",
+            json={"deal_id": "CUR-1", "buyer_urls": [url], "price": 0},
+        )
+
+        assert received[0]["currency"] == "USD"
 
     async def test_migrate_max_cpm_zero_overrides_the_old_price(self, client, storage):
         await _seed(storage, _curated())

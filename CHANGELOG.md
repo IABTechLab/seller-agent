@@ -140,7 +140,8 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 ### Fixed
 
 - Pushing or distributing a quote-booked deal now sends its impressions and
-  flight dates. An explicit `0` for `price` or `max_cpm` is applied instead of
+  flight dates, and distributing a template deal now sends its impressions
+  too. An explicit `0` for `price` or `max_cpm` is applied instead of
   being treated as unset, including in the MCP `create_deal_from_template`,
   `migrate_deal` and `create_curated_deal` tools.
 

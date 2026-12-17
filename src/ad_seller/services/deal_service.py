@@ -1379,6 +1379,7 @@ async def distribute_deal_via_ssp(request: Any) -> dict[str, Any]:
         account_id=getattr(request, "account_id", None) or (stored_deal or {}).get("account_id"),
         start_date=request.start_date or _stored_deal_term(stored_deal, "flight_start"),
         end_date=request.end_date or _stored_deal_term(stored_deal, "flight_end"),
+        impressions_goal=_stored_deal_term(stored_deal, "impressions"),
         targeting=request.targeting,
         external_deal_id=request.deal_id,
     )
