@@ -224,11 +224,11 @@ class TestDealRequestFlowE2E:
                 # against the real clock, so a past date would expire it.
                 return cls(2098, 12, 15)
 
-        # Default flight dates now come from the quote service (the same
+        # Default flight dates come from the shared flight_dates helper (the same
         # defaults as POST /api/v1/quotes), not from the chat flow.
-        import ad_seller.services.quote_service as quote_service_module
+        import ad_seller.services.flight_dates as flight_dates_module
 
-        monkeypatch.setattr(quote_service_module, "datetime", FrozenDatetime)
+        monkeypatch.setattr(flight_dates_module, "datetime", FrozenDatetime)
         identity = BuyerIdentity(agency_id="ag-001", agency_name="Test Agency")
         ctx = BuyerContext(identity=identity, is_authenticated=True)
 
