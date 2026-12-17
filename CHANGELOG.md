@@ -197,6 +197,13 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- Pushing or distributing a quote-booked deal now sends its impressions and
+  flight dates, and distributing a template or curated deal now sends its
+  impressions too. An explicit `0` for `price` or `max_cpm` is applied
+  instead of being treated as unset, including in the MCP
+  `create_deal_from_template`, `migrate_deal` and `create_curated_deal`
+  tools.
+
 - Deal export, push and migration now read every stored deal's price
   (#135). Curated deals (stored as flat `total_cpm`) were exported at 0
   in the TTD, Amazon, Xandr and DV360 formats, pushed to buyers as a $0

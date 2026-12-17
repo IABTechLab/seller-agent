@@ -761,13 +761,14 @@ async def request_quote(product_id: str, deal_type: str = "PD", impressions: int
 async def create_deal_from_template(
     deal_type: str,
     product_id: str,
-    max_cpm: float = 0,
+    max_cpm: Optional[float] = None,
     impressions: int = 0,
     flight_start: str = "",
     flight_end: str = "",
 ) -> str:
     """Create a deal directly from parameters (one-step, no quote needed).
-    Returns the deal or a rejection if max_cpm is below floor."""
+    Returns the deal or a rejection if max_cpm is below floor.
+    Omit max_cpm for no cap; 0 is applied as a cap of 0."""
     denied = await _deny_unless_operator()
     if denied:
         return denied
@@ -782,7 +783,7 @@ async def create_deal_from_template(
         deal_type=deal_type,
         product_id=product_id,
         impressions=impressions or None,
-        max_cpm=max_cpm or None,
+        max_cpm=max_cpm,
         flight_start=flight_start or None,
         flight_end=flight_end or None,
         buyer_identity=None,
@@ -948,8 +949,9 @@ async def troubleshoot_deal(deal_id: str, ssp_name: str) -> str:
 
 
 @mcp.tool()
-async def migrate_deal(old_deal_id: str, reason: str = "", max_cpm: float = 0) -> str:
-    """Replace an existing deal with a new one. Creates lineage tracking."""
+async def migrate_deal(old_deal_id: str, reason: str = "", max_cpm: Optional[float] = None) -> str:
+    """Replace an existing deal with a new one. Creates lineage tracking.
+    Omit max_cpm to keep the old price; 0 sets the price to 0."""
     from types import SimpleNamespace
 
     from ..services import deal_service
@@ -958,7 +960,7 @@ async def migrate_deal(old_deal_id: str, reason: str = "", max_cpm: float = 0) -
         old_deal_id=old_deal_id,
         deal_type=None,
         product_id=None,
-        max_cpm=max_cpm or None,
+        max_cpm=max_cpm,
         impressions=None,
         flight_start=None,
         flight_end=None,
@@ -1251,14 +1253,15 @@ async def create_curated_deal(
     curator_id: str,
     deal_type: str = "PMP",
     product_id: str = "",
-    max_cpm: float = 0,
+    max_cpm: Optional[float] = None,
     impressions: int = 0,
     buyer_seat_ids: str = "",
 ) -> str:
     """Create a deal with curator overlay. The curator's fee is added on top.
     Pass buyer_seat_ids as a comma-separated list to attach DSP-facing seat
     IDs at creation time — needed for SSPs that resolve dspID from a seat
-    (e.g. Index Exchange) later, via distribute_deal_via_ssp."""
+    (e.g. Index Exchange) later, via distribute_deal_via_ssp.
+    Omit max_cpm for no cap; 0 is applied as a cap of 0."""
     from types import SimpleNamespace
 
     from ..services import deal_service
@@ -1267,7 +1270,7 @@ async def create_curated_deal(
         curator_id=curator_id,
         deal_type=deal_type,
         product_id=product_id or None,
-        max_cpm=max_cpm or None,
+        max_cpm=max_cpm,
         impressions=impressions or None,
         flight_start=None,
         flight_end=None,
