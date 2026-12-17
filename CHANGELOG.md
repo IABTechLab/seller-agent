@@ -154,6 +154,14 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- **Linear TV products are no longer quoted as digital CPM deals.**
+  `POST /api/v1/quotes` refused `media_type: linear_tv`, but it accepted a
+  linear TV product sent with `digital`, `ctv` or no media type (which
+  defaults to `digital`), and booking that quote created a digital CPM deal.
+  The MCP `request_quote` tool, which takes no media type, did the same. Both
+  now refuse with `unsupported_capability` (HTTP 400 over REST), based on the
+  product's inventory type (`linear_tv` or `linear`). Quotes already issued
+  stay valid until they expire.
 - Deal export, push and migration now read every stored deal's price
   (#135). Curated deals (stored as flat `total_cpm`) were exported at 0
   in the TTD, Amazon, Xandr and DV360 formats, pushed to buyers as a $0

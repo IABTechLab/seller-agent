@@ -261,6 +261,9 @@ _RECOGNISED_INVENTORY_TYPES = {
     "audio",
 }
 
+# Sold on daypart, CPP and GRP terms, which the CPM quote path can't carry.
+LINEAR_INVENTORY_TYPES = frozenset({"linear_tv", "linear"})
+
 
 def classify_inventory_type(item: Any) -> str:
     """Classify an ad server inventory item into an inventory type string.
