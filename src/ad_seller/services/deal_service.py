@@ -1014,6 +1014,15 @@ def _stored_deal_cpm(deal: dict[str, Any]) -> Optional[float]:
     return deal.get("total_cpm")
 
 
+def _stored_deal_term(deal: Optional[dict[str, Any]], field: str) -> Any:
+    """A booked term, flat (template, curated) or under ``terms`` (quote-booked)."""
+    deal = deal or {}
+    if deal.get(field) is not None:
+        return deal[field]
+    terms = deal.get("terms")
+    return terms.get(field) if isinstance(terms, dict) else None
+
+
 def _stored_deal_currency(deal: dict[str, Any]) -> str:
     """The currency a stored deal is priced in.
 
@@ -1032,7 +1041,7 @@ def _outgoing_deal_currency(stored_deal: Optional[dict[str, Any]], explicit_pric
     """
     currency: str = (
         _stored_deal_currency(stored_deal)
-        if stored_deal and not explicit_price
+        if stored_deal and explicit_price is None
         else seller_currency()
     )
     return currency
@@ -1145,7 +1154,9 @@ async def push_deal_to_buyers(request: Any) -> dict[str, Any]:
 
     # Build IAB Deal object
     deal_type = request.deal_type or (stored_deal or {}).get("deal_type", "PD")
-    price = request.price or _stored_deal_cpm(stored_deal or {}) or 0
+    price = request.price
+    if price is None:
+        price = _stored_deal_cpm(stored_deal or {}) or 0
     currency = _outgoing_deal_currency(stored_deal, request.price)
 
     deal_obj = service.build_deal_object(
@@ -1154,9 +1165,9 @@ async def push_deal_to_buyers(request: Any) -> dict[str, Any]:
         price=price,
         currency=currency,
         name=request.name or (stored_deal or {}).get("name"),
-        impressions=request.impressions or (stored_deal or {}).get("impressions"),
-        flight_start=request.flight_start or (stored_deal or {}).get("flight_start"),
-        flight_end=request.flight_end or (stored_deal or {}).get("flight_end"),
+        impressions=request.impressions or _stored_deal_term(stored_deal, "impressions"),
+        flight_start=request.flight_start or _stored_deal_term(stored_deal, "flight_start"),
+        flight_end=request.flight_end or _stored_deal_term(stored_deal, "flight_end"),
         buyer_seat_ids=request.buyer_seat_ids or (stored_deal or {}).get("buyer_seat_ids", []),
         seller_id=getattr(settings, "seller_organization_id", None),
         seller_domain=getattr(settings, "seller_domain", None),
@@ -1366,8 +1377,8 @@ async def distribute_deal_via_ssp(request: Any) -> dict[str, Any]:
         currency=_outgoing_deal_currency(stored_deal, request.cpm),
         buyer_seat_ids=request.buyer_seat_ids or (stored_deal or {}).get("buyer_seat_ids", []),
         account_id=getattr(request, "account_id", None) or (stored_deal or {}).get("account_id"),
-        start_date=request.start_date or (stored_deal or {}).get("flight_start"),
-        end_date=request.end_date or (stored_deal or {}).get("flight_end"),
+        start_date=request.start_date or _stored_deal_term(stored_deal, "flight_start"),
+        end_date=request.end_date or _stored_deal_term(stored_deal, "flight_end"),
         targeting=request.targeting,
         external_deal_id=request.deal_id,
     )
@@ -1748,7 +1759,6 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
     new_deal_id = f"DEMO-{uuid.uuid4().hex[:12].upper()}"
 
     old_product = old_deal.get("product") if isinstance(old_deal.get("product"), dict) else {}
-    old_terms = old_deal.get("terms") if isinstance(old_deal.get("terms"), dict) else {}
 
     new_deal = {
         "deal_id": new_deal_id,
@@ -1757,18 +1767,18 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         "product_id": request.product_id
         or old_deal.get("product_id")
         or old_product.get("product_id"),
-        "actual_price_cpm": request.max_cpm or _stored_deal_cpm(old_deal),
-        "currency": seller_currency() if request.max_cpm else _stored_deal_currency(old_deal),
-        "impressions": request.impressions
-        or old_deal.get("impressions")
-        or old_terms.get("impressions"),
+        "actual_price_cpm": request.max_cpm
+        if request.max_cpm is not None
+        else _stored_deal_cpm(old_deal),
+        "currency": seller_currency()
+        if request.max_cpm is not None
+        else _stored_deal_currency(old_deal),
+        "impressions": request.impressions or _stored_deal_term(old_deal, "impressions"),
         "flight_start": request.flight_start
-        or old_deal.get("flight_start")
-        or old_terms.get("flight_start")
+        or _stored_deal_term(old_deal, "flight_start")
         or now.strftime("%Y-%m-%d"),
         "flight_end": request.flight_end
-        or old_deal.get("flight_end")
-        or old_terms.get("flight_end")
+        or _stored_deal_term(old_deal, "flight_end")
         or (now + timedelta(days=30)).strftime("%Y-%m-%d"),
         "buyer_seat_ids": request.buyer_seat_ids or old_deal.get("buyer_seat_ids", []),
         "buyer_id": old_deal.get("buyer_id"),

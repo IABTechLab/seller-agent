@@ -749,7 +749,7 @@ async def request_quote(product_id: str, deal_type: str = "PD", impressions: int
 async def create_deal_from_template(
     deal_type: str,
     product_id: str,
-    max_cpm: float = 0,
+    max_cpm: Optional[float] = None,
     impressions: int = 0,
     flight_start: str = "",
     flight_end: str = "",
@@ -770,7 +770,7 @@ async def create_deal_from_template(
         deal_type=deal_type,
         product_id=product_id,
         impressions=impressions or None,
-        max_cpm=max_cpm or None,
+        max_cpm=max_cpm,
         flight_start=flight_start or None,
         flight_end=flight_end or None,
         buyer_identity=None,
@@ -934,7 +934,7 @@ async def troubleshoot_deal(deal_id: str, ssp_name: str) -> str:
 
 
 @mcp.tool()
-async def migrate_deal(old_deal_id: str, reason: str = "", max_cpm: float = 0) -> str:
+async def migrate_deal(old_deal_id: str, reason: str = "", max_cpm: Optional[float] = None) -> str:
     """Replace an existing deal with a new one. Creates lineage tracking."""
     from types import SimpleNamespace
 
@@ -944,7 +944,7 @@ async def migrate_deal(old_deal_id: str, reason: str = "", max_cpm: float = 0) -
         old_deal_id=old_deal_id,
         deal_type=None,
         product_id=None,
-        max_cpm=max_cpm or None,
+        max_cpm=max_cpm,
         impressions=None,
         flight_start=None,
         flight_end=None,
@@ -1306,7 +1306,7 @@ async def create_curated_deal(
     curator_id: str,
     deal_type: str = "PMP",
     product_id: str = "",
-    max_cpm: float = 0,
+    max_cpm: Optional[float] = None,
     impressions: int = 0,
     buyer_seat_ids: str = "",
 ) -> str:
@@ -1322,7 +1322,7 @@ async def create_curated_deal(
         curator_id=curator_id,
         deal_type=deal_type,
         product_id=product_id or None,
-        max_cpm=max_cpm or None,
+        max_cpm=max_cpm,
         impressions=impressions or None,
         flight_start=None,
         flight_end=None,

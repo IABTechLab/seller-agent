@@ -14,6 +14,7 @@ from types import ModuleType
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 _broken_flows = ["ad_seller.flows.execution_activation_flow"]
 for _mod_name in _broken_flows:
@@ -31,6 +32,7 @@ from ad_seller.interfaces.api.main import _get_optional_api_key_record, app  # n
 from ad_seller.services import deal_service  # noqa: E402
 from ad_seller.storage.sqlite_backend import SQLiteBackend  # noqa: E402
 from tests.unit.test_curated_deal import _catalog, _make_product  # noqa: E402
+from tests.unit.test_ssp_deal_currency import _distribute, _distribute_request  # noqa: E402
 
 _PRODUCT_ID = "ctv-premium-sports"
 
@@ -376,3 +378,87 @@ class TestMigrate:
             7,
             "GBP",
         )
+
+
+def _quote_booked_with_flight(deal_id="DEAL-1"):
+    deal = _quote_booked(deal_id)
+    deal["terms"].update(flight_start="2027-01-01", flight_end="2027-01-31")
+    return deal
+
+
+class TestQuoteBookedTerms:
+    """Issue #211: quote-booked deals keep impressions and flight under ``terms``."""
+
+    async def test_push_sends_the_booked_impressions_and_flight(self, client, storage, buyer):
+        url, received = buyer
+        await _seed(storage, _quote_booked_with_flight())
+
+        resp = await client.post(
+            "/api/v1/deals/push", json={"deal_id": "DEAL-1", "buyer_urls": [url]}
+        )
+
+        assert resp.status_code == 200, resp.text
+        assert (
+            received[0].get("impressions"),
+            received[0].get("flight_start"),
+            received[0].get("flight_end"),
+        ) == (1_000_000, "2027-01-01", "2027-01-31")
+
+    async def test_distribute_sends_the_booked_flight(self, storage):
+        await _seed(storage, _quote_booked_with_flight())
+
+        sent = await _distribute(storage, _distribute_request("DEAL-1"))
+
+        assert (sent.start_date, sent.end_date) == ("2027-01-01", "2027-01-31")
+
+
+class TestExplicitZero:
+    """Issue #211: ``0`` is an explicit price, only ``None`` means unset."""
+
+    async def test_push_price_zero_overrides_the_stored_price(self, client, storage, buyer):
+        url, received = buyer
+        await _seed(storage, _curated())
+
+        await client.post(
+            "/api/v1/deals/push",
+            json={"deal_id": "CUR-1", "buyer_urls": [url], "price": 0},
+        )
+
+        assert received[0]["fixed_price_cpm"] == 0
+
+    async def test_migrate_max_cpm_zero_overrides_the_old_price(self, client, storage):
+        await _seed(storage, _curated())
+
+        resp = await client.post(
+            "/api/v1/deals/CUR-1/migrate", json={"old_deal_id": "CUR-1", "max_cpm": 0}
+        )
+
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["new_deal"]["actual_price_cpm"] == 0
+
+    @pytest.mark.parametrize(
+        "tool, service, kwargs",
+        [
+            (
+                "create_deal_from_template",
+                "create_deal_from_template",
+                {"deal_type": "PD", "product_id": _PRODUCT_ID},
+            ),
+            ("migrate_deal", "migrate_deal", {"old_deal_id": "CUR-1"}),
+            ("create_curated_deal", "create_curated_deal", {"curator_id": "agent-range"}),
+        ],
+    )
+    @pytest.mark.parametrize("given, passed", [({"max_cpm": 0}, 0), ({}, None)])
+    async def test_mcp_tools_pass_zero_through(self, tool, service, kwargs, given, passed):
+        from ad_seller.interfaces import mcp_server
+
+        mock = AsyncMock(side_effect=HTTPException(400, detail="stop"))
+        with (
+            patch.object(mcp_server, "_deny_unless_operator", AsyncMock(return_value=None)),
+            patch.object(mcp_server, "_static_catalog", AsyncMock(return_value=None)),
+            patch.object(deal_service, service, mock),
+        ):
+            await getattr(mcp_server, tool)(**kwargs, **given)
+
+        request = next(a for a in mock.call_args.args if hasattr(a, "max_cpm"))
+        assert request.max_cpm == passed
