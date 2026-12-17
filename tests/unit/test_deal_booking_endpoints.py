@@ -639,8 +639,8 @@ class TestQuoteToDealFlow:
                     "product_id": "ctv-premium-sports",
                     "deal_type": "PD",
                     "impressions": 5000000,
-                    "flight_start": "2026-04-01",
-                    "flight_end": "2026-04-30",
+                    "flight_start": (datetime.utcnow().date() + timedelta(days=7)).isoformat(),
+                    "flight_end": (datetime.utcnow().date() + timedelta(days=36)).isoformat(),
                 },
             )
             assert quote_resp.status_code == 200

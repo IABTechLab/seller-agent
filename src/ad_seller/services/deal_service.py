@@ -23,6 +23,7 @@ from fastapi import HTTPException
 
 from ..models.currency import format_price, seller_currency
 from ..models.supply_chain import published_schain
+from .flight_dates import require_flight_dates
 
 logger = logging.getLogger(__name__)
 
@@ -718,8 +719,7 @@ async def create_deal_from_template(
     now = datetime.utcnow()
     deal_id = f"DEMO-{uuid.uuid4().hex[:12].upper()}"
 
-    flight_start = request.flight_start or now.strftime("%Y-%m-%d")
-    flight_end = request.flight_end or (now + timedelta(days=30)).strftime("%Y-%m-%d")
+    flight_start, flight_end = require_flight_dates(request.flight_start, request.flight_end)
 
     deal_data = {
         "deal_id": deal_id,
@@ -1608,8 +1608,7 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
     # Generate deal
     now = datetime.utcnow()
     deal_id = f"CUR-{uuid.uuid4().hex[:12].upper()}"
-    flight_start = request.flight_start or now.strftime("%Y-%m-%d")
-    flight_end = request.flight_end or (now + timedelta(days=30)).strftime("%Y-%m-%d")
+    flight_start, flight_end = require_flight_dates(request.flight_start, request.flight_end)
 
     from ..models.supply_chain import SchainNode
 
@@ -1715,12 +1714,18 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
             },
         )
 
+    old_terms = old_deal.get("terms") if isinstance(old_deal.get("terms"), dict) else {}
+    flight_start, flight_end = require_flight_dates(
+        request.flight_start or old_deal.get("flight_start") or old_terms.get("flight_start"),
+        request.flight_end or old_deal.get("flight_end") or old_terms.get("flight_end"),
+        allow_past_start=not request.flight_start,
+    )
+
     # Build new deal from old deal + overrides
     now = datetime.utcnow()
     new_deal_id = f"DEMO-{uuid.uuid4().hex[:12].upper()}"
 
     old_product = old_deal.get("product") if isinstance(old_deal.get("product"), dict) else {}
-    old_terms = old_deal.get("terms") if isinstance(old_deal.get("terms"), dict) else {}
 
     new_deal = {
         "deal_id": new_deal_id,
@@ -1734,14 +1739,8 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         "impressions": request.impressions
         or old_deal.get("impressions")
         or old_terms.get("impressions"),
-        "flight_start": request.flight_start
-        or old_deal.get("flight_start")
-        or old_terms.get("flight_start")
-        or now.strftime("%Y-%m-%d"),
-        "flight_end": request.flight_end
-        or old_deal.get("flight_end")
-        or old_terms.get("flight_end")
-        or (now + timedelta(days=30)).strftime("%Y-%m-%d"),
+        "flight_start": flight_start,
+        "flight_end": flight_end,
         "buyer_seat_ids": request.buyer_seat_ids or old_deal.get("buyer_seat_ids", []),
         "buyer_id": old_deal.get("buyer_id"),
         # Lineage

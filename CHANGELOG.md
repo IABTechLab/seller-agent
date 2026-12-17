@@ -34,6 +34,21 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Changed
 
+- Flight dates are validated on every booking path (#178). A flight date is a
+  `YYYY-MM-DD` date or a date-time at midnight; a time of day is rejected. The
+  start and end may be no earlier than yesterday (UTC), the end must be on or
+  after the start, and there is no maximum length. A migrated deal that keeps a
+  running flight may keep its past start, but not a past end.
+  - `POST /api/v1/quotes` and the MCP `request_quote` tool, template, curated
+    and migrate bookings (REST and MCP) return 400 with `invalid_flight_dates`,
+    `flight_start_in_past`, `flight_end_before_start` or `flight_end_in_past`
+    for a window that breaks these rules. Previously a past or inverted window
+    was booked. On `POST /api/v1/quotes` a value that isn't a date, or has a
+    time of day, is still rejected by request validation with 422.
+  - A change request that moves a flight into the past or inverts it gets 422
+    `validation_failed`.
+  - A proposal with such a window fails when it is received, before pricing
+    or deal generation.
 - The seller publishes its configured identity in its supply chain, never a
   placeholder (#180). **Upgrade note:**
   - `SELLER_DOMAIN` (the selling system's canonical domain, the schain `asi`)

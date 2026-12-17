@@ -90,8 +90,8 @@ def _proposal_data(price=35.0, impressions=1_142_857, product_id="ctv-premium-sp
         "deal_type": "preferred_deal",
         "price": price,
         "impressions": impressions,
-        "start_date": "2026-08-01",
-        "end_date": "2026-08-31",
+        "start_date": "2099-08-01",
+        "end_date": "2099-08-31",
     }
 
 
