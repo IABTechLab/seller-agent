@@ -22,6 +22,7 @@ from typing import Any, Optional
 from fastapi import HTTPException
 
 from ..models.currency import format_price, seller_currency
+from ..models.supply_chain import published_schain
 from .flight_dates import require_flight_dates
 
 logger = logging.getLogger(__name__)
@@ -416,6 +417,7 @@ async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, A
     )
 
     deal_data = deal.model_dump(mode="json")
+    deal_data["schain"] = _build_seller_schain()
     if buyer_id:
         deal_data["buyer_id"] = buyer_id
 
@@ -782,34 +784,19 @@ def _normalize_deal_type_code(raw: str) -> Optional[str]:
     return _DEAL_TYPE_ALIASES.get(raw.upper())
 
 
-def _build_seller_schain() -> dict[str, Any]:
-    """Build the seller-side schain object (sellers.json-backed or default)."""
-    from ..config import get_settings, seller_id_or_default
-    from ..models.supply_chain import build_schain_from_sellers_json, load_sellers_json
+def _generic_export_record(deal: dict[str, Any]) -> dict[str, Any]:
+    record = {**deal, "currency": _stored_deal_currency(deal)}
+    if "schain" in record:
+        record["schain"] = published_schain(record["schain"])
+    return record
 
-    _settings = get_settings()
-    _sellers_json_path = getattr(_settings, "sellers_json_path", None)
-    _sellers_json = load_sellers_json(_sellers_json_path) if _sellers_json_path else None
-    if _sellers_json:
-        _seller_id = seller_id_or_default(_settings)
-        schain_obj = build_schain_from_sellers_json(_sellers_json, _seller_id)
-        return schain_obj.model_dump()
 
-    _seller_domain = getattr(_settings, "seller_domain", "demo-publisher.example.com")
-    _seller_org_name = getattr(_settings, "seller_organization_name", "Demo Publisher")
-    return {
-        "ver": "1.0",
-        "complete": 1,
-        "nodes": [
-            {
-                "asi": _seller_domain,
-                "sid": "default",
-                "hp": 1,
-                "name": _seller_org_name,
-                "domain": _seller_domain,
-            }
-        ],
-    }
+def _build_seller_schain(extra_nodes: Optional[list[Any]] = None) -> Optional[dict[str, Any]]:
+    """This seller's schain, or ``None`` when its identity isn't configured."""
+    from ..config import get_settings
+    from ..models.supply_chain import build_seller_schain
+
+    return build_seller_schain(get_settings(), extra_nodes)
 
 
 # =============================================================================
@@ -1120,7 +1107,7 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
         # Generic format
         return {
             "format": "generic",
-            "deals": [{**d, "currency": _stored_deal_currency(d)} for d in all_deals],
+            "deals": [_generic_export_record(d) for d in all_deals],
             "count": len(all_deals),
         }
 
@@ -1548,7 +1535,6 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
     resolution reads the single cached catalog source (EP-3.3) instead of
     running ProductSetupFlow per request.
     """
-    from ..config import get_settings
     from ..storage.factory import get_storage
     from .curator_registry import build_curator_registry
 
@@ -1624,33 +1610,19 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
     deal_id = f"CUR-{uuid.uuid4().hex[:12].upper()}"
     flight_start, flight_end = require_flight_dates(request.flight_start, request.flight_end)
 
-    # Build schain with publisher + curator nodes
-    settings = get_settings()
-    seller_domain = getattr(settings, "seller_domain", "demo-publisher.example.com")
-    seller_name = getattr(settings, "seller_organization_name", "Demo Publisher")
+    from ..models.supply_chain import SchainNode
 
-    schain = {
-        "ver": "1.0",
-        "complete": 1,
-        "nodes": [
-            # Publisher node
-            {
-                "asi": seller_domain,
-                "sid": "default",
-                "hp": 1,
-                "name": seller_name,
-                "domain": seller_domain,
-            },
-            # Curator node
-            {
-                "asi": curator.domain,
-                "sid": curator.curator_id,
-                "hp": 1,
-                "name": curator.name,
-                "domain": curator.domain,
-            },
-        ],
-    }
+    schain = _build_seller_schain(
+        [
+            SchainNode(
+                asi=curator.domain,
+                sid=curator.curator_id,
+                hp=1,
+                name=curator.name,
+                domain=curator.domain,
+            )
+        ]
+    )
 
     deal_data = {
         "deal_id": deal_id,
@@ -1775,7 +1747,7 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         "parent_deal_id": deal_id,
         "migration_reason": request.reason,
         # Carry forward schain and activation instructions
-        "schain": old_deal.get("schain"),
+        "schain": published_schain(old_deal.get("schain")),
         "activation_instructions": old_deal.get("activation_instructions"),
         "created_at": now.isoformat() + "Z",
     }
