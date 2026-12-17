@@ -343,7 +343,13 @@ class TestDealStopsTrading:
         assert order["terms"]["deal_status"] == "cancelled"
 
     async def test_migration_opens_new_order_and_cancels_old(self, client, storage):
-        old_id = await _book_quote(client, storage)
+        terms = {
+            "impressions": 5_000_000,
+            "flight_start": "2099-04-01",
+            "flight_end": "2099-04-30",
+            "guaranteed": False,
+        }
+        old_id = await _book_quote(client, storage, terms=terms)
         old_order_id = (await storage.get_deal(old_id))["order_id"]
 
         resp = await client.post(

@@ -22,7 +22,9 @@ from typing import Any, Optional
 from fastapi import HTTPException
 
 from ..models.currency import format_price, seller_currency
+from ..models.supply_chain import published_schain
 from . import order_service
+from .flight_dates import require_flight_dates
 
 logger = logging.getLogger(__name__)
 
@@ -388,6 +390,7 @@ async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, A
     deal_expires = now + timedelta(days=30)
 
     from ..models.quotes import QuotePricing, QuoteProductInfo, QuoteTerms
+    from .deals_api import build_openrtb_deal_params
 
     pricing = QuotePricing(**quote["pricing"])
     deal = DealBookingResponse(
@@ -405,17 +408,18 @@ async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, A
             "dv360": f"In DV360, add deal {deal_id} under Inventory > My Inventory > Deals",
             "xandr": f"In Xandr, navigate to Deals and enter Deal ID: {deal_id}",
         },
-        openrtb_params={
-            "id": deal_id,
-            "bidfloor": quote["pricing"]["final_cpm"],
-            "bidfloorcur": pricing.currency,
-            "at": 3 if quote["deal_type"] == "PA" else 1,
-            "wseat": [],
-        },
+        openrtb_params=build_openrtb_deal_params(
+            deal_id,
+            quote["deal_type"],
+            quote["pricing"]["final_cpm"],
+            currency=pricing.currency,
+            guaranteed_impressions=(quote.get("terms") or {}).get("impressions"),
+        ),
         created_at=now.isoformat() + "Z",
     )
 
     deal_data = deal.model_dump(mode="json")
+    deal_data["schain"] = _build_seller_schain()
     if buyer_id:
         deal_data["buyer_id"] = buyer_id
 
@@ -725,8 +729,7 @@ async def create_deal_from_template(
     now = datetime.utcnow()
     deal_id = f"DEMO-{uuid.uuid4().hex[:12].upper()}"
 
-    flight_start = request.flight_start or now.strftime("%Y-%m-%d")
-    flight_end = request.flight_end or (now + timedelta(days=30)).strftime("%Y-%m-%d")
+    flight_start, flight_end = require_flight_dates(request.flight_start, request.flight_end)
 
     deal_data = {
         "deal_id": deal_id,
@@ -749,6 +752,7 @@ async def create_deal_from_template(
             "xandr": f"In Xandr, navigate to Deals and enter Deal ID: {deal_id}",
         },
     }
+    deal_data.update(_template_deal_openrtb(deal_id, deal_type_str, final_cpm, deal_data))
 
     # Build schain for the deal response
     deal_data["schain"] = _build_seller_schain()
@@ -792,34 +796,38 @@ def _normalize_deal_type_code(raw: str) -> Optional[str]:
     return _DEAL_TYPE_ALIASES.get(raw.upper())
 
 
-def _build_seller_schain() -> dict[str, Any]:
-    """Build the seller-side schain object (sellers.json-backed or default)."""
-    from ..config import get_settings, seller_id_or_default
-    from ..models.supply_chain import build_schain_from_sellers_json, load_sellers_json
+def _template_deal_openrtb(
+    deal_id: str, deal_type: str, price: float, deal_data: dict[str, Any]
+) -> dict[str, Any]:
+    """``guaranteed`` and OpenRTB deal parameters for a template-booked or migrated deal."""
+    from .deals_api import build_openrtb_deal_params
 
-    _settings = get_settings()
-    _sellers_json_path = getattr(_settings, "sellers_json_path", None)
-    _sellers_json = load_sellers_json(_sellers_json_path) if _sellers_json_path else None
-    if _sellers_json:
-        _seller_id = seller_id_or_default(_settings)
-        schain_obj = build_schain_from_sellers_json(_sellers_json, _seller_id)
-        return schain_obj.model_dump()
-
-    _seller_domain = getattr(_settings, "seller_domain", "demo-publisher.example.com")
-    _seller_org_name = getattr(_settings, "seller_organization_name", "Demo Publisher")
     return {
-        "ver": "1.0",
-        "complete": 1,
-        "nodes": [
-            {
-                "asi": _seller_domain,
-                "sid": "default",
-                "hp": 1,
-                "name": _seller_org_name,
-                "domain": _seller_domain,
-            }
-        ],
+        "guaranteed": deal_type == "PG",
+        "openrtb_params": build_openrtb_deal_params(
+            deal_id,
+            deal_type,
+            price,
+            currency=deal_data["currency"],
+            seat_ids=deal_data.get("buyer_seat_ids") or None,
+            guaranteed_impressions=deal_data.get("impressions"),
+        ),
     }
+
+
+def _generic_export_record(deal: dict[str, Any]) -> dict[str, Any]:
+    record = {**deal, "currency": _stored_deal_currency(deal)}
+    if "schain" in record:
+        record["schain"] = published_schain(record["schain"])
+    return record
+
+
+def _build_seller_schain(extra_nodes: Optional[list[Any]] = None) -> Optional[dict[str, Any]]:
+    """This seller's schain, or ``None`` when its identity isn't configured."""
+    from ..config import get_settings
+    from ..models.supply_chain import build_seller_schain
+
+    return build_seller_schain(get_settings(), extra_nodes)
 
 
 # =============================================================================
@@ -1136,10 +1144,16 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
         }
     else:
         # Generic format
+        from .deals_api import stored_deal_openrtb_params
+
+        deals = []
+        for d in all_deals:
+            params = stored_deal_openrtb_params(d)
+            deals.append({**d, "openrtb_params": params} if params is not None else d)
         return {
             "format": "generic",
-            "deals": [{**d, "currency": _stored_deal_currency(d)} for d in all_deals],
-            "count": len(all_deals),
+            "deals": [_generic_export_record(d) for d in deals],
+            "count": len(deals),
         }
 
 
@@ -1163,6 +1177,14 @@ async def push_deal_to_buyers(request: Any) -> dict[str, Any]:
 
     # Build IAB Deal object
     deal_type = request.deal_type or (stored_deal or {}).get("deal_type", "PD")
+    if _normalize_deal_type_code(str(deal_type)) is None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "invalid_deal_type",
+                "message": f"Deal type must be one of: PG, PD, PA. Got: {deal_type}",
+            },
+        )
     price = request.price or _stored_deal_cpm(stored_deal or {}) or 0
     currency = _outgoing_deal_currency(stored_deal, request.price)
 
@@ -1566,7 +1588,6 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
     resolution reads the single cached catalog source (EP-3.3) instead of
     running ProductSetupFlow per request.
     """
-    from ..config import get_settings
     from ..storage.factory import get_storage
     from .curator_registry import build_curator_registry
 
@@ -1640,36 +1661,21 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
     # Generate deal
     now = datetime.utcnow()
     deal_id = f"CUR-{uuid.uuid4().hex[:12].upper()}"
-    flight_start = request.flight_start or now.strftime("%Y-%m-%d")
-    flight_end = request.flight_end or (now + timedelta(days=30)).strftime("%Y-%m-%d")
+    flight_start, flight_end = require_flight_dates(request.flight_start, request.flight_end)
 
-    # Build schain with publisher + curator nodes
-    settings = get_settings()
-    seller_domain = getattr(settings, "seller_domain", "demo-publisher.example.com")
-    seller_name = getattr(settings, "seller_organization_name", "Demo Publisher")
+    from ..models.supply_chain import SchainNode
 
-    schain = {
-        "ver": "1.0",
-        "complete": 1,
-        "nodes": [
-            # Publisher node
-            {
-                "asi": seller_domain,
-                "sid": "default",
-                "hp": 1,
-                "name": seller_name,
-                "domain": seller_domain,
-            },
-            # Curator node
-            {
-                "asi": curator.domain,
-                "sid": curator.curator_id,
-                "hp": 1,
-                "name": curator.name,
-                "domain": curator.domain,
-            },
-        ],
-    }
+    schain = _build_seller_schain(
+        [
+            SchainNode(
+                asi=curator.domain,
+                sid=curator.curator_id,
+                hp=1,
+                name=curator.name,
+                domain=curator.domain,
+            )
+        ]
+    )
 
     deal_data = {
         "deal_id": deal_id,
@@ -1765,12 +1771,18 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
             },
         )
 
+    old_terms = old_deal.get("terms") if isinstance(old_deal.get("terms"), dict) else {}
+    flight_start, flight_end = require_flight_dates(
+        request.flight_start or old_deal.get("flight_start") or old_terms.get("flight_start"),
+        request.flight_end or old_deal.get("flight_end") or old_terms.get("flight_end"),
+        allow_past_start=not request.flight_start,
+    )
+
     # Build new deal from old deal + overrides
     now = datetime.utcnow()
     new_deal_id = f"DEMO-{uuid.uuid4().hex[:12].upper()}"
 
     old_product = old_deal.get("product") if isinstance(old_deal.get("product"), dict) else {}
-    old_terms = old_deal.get("terms") if isinstance(old_deal.get("terms"), dict) else {}
 
     new_deal = {
         "deal_id": new_deal_id,
@@ -1784,24 +1796,24 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         "impressions": request.impressions
         or old_deal.get("impressions")
         or old_terms.get("impressions"),
-        "flight_start": request.flight_start
-        or old_deal.get("flight_start")
-        or old_terms.get("flight_start")
-        or now.strftime("%Y-%m-%d"),
-        "flight_end": request.flight_end
-        or old_deal.get("flight_end")
-        or old_terms.get("flight_end")
-        or (now + timedelta(days=30)).strftime("%Y-%m-%d"),
+        "flight_start": flight_start,
+        "flight_end": flight_end,
         "buyer_seat_ids": request.buyer_seat_ids or old_deal.get("buyer_seat_ids", []),
         "buyer_id": old_deal.get("buyer_id"),
         # Lineage
         "parent_deal_id": deal_id,
         "migration_reason": request.reason,
         # Carry forward schain and activation instructions
-        "schain": old_deal.get("schain"),
+        "schain": published_schain(old_deal.get("schain")),
         "activation_instructions": old_deal.get("activation_instructions"),
         "created_at": now.isoformat() + "Z",
     }
+
+    code = _normalize_deal_type_code(str(new_deal["deal_type"]))
+    if code is not None and new_deal["actual_price_cpm"] is not None:
+        new_deal.update(
+            _template_deal_openrtb(new_deal_id, code, new_deal["actual_price_cpm"], new_deal)
+        )
 
     await order_service.open_order_for_deal(
         storage, new_deal, reason=f"Replacement for deal {deal_id}"
