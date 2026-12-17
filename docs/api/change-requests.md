@@ -54,6 +54,8 @@ For commercial fields, `old_value` is optional. When omitted it is filled from t
 | `reason` | string | No | Explanation for the change |
 | `requested_by` | string | No | Who requested (default: `system`) |
 
+A `flight_start` or `flight_end` diff is checked against the deal's current flight with the [flight date rules](quotes.md#flight-dates): the resulting window can't end before it starts or end in the past, and a changed start can't be in the past (an unchanged start of a running flight can). A violation fails with HTTP 422 `validation_failed` and the reason in `validation_errors`.
+
 ### Example: Shift Flight Dates (Minor --- Auto-Approved)
 
 ```bash

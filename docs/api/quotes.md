@@ -14,10 +14,22 @@ Quotes are non-binding price offers from the seller. They have a 24-hour TTL and
 | `product_id` | string | Yes | Seller-issued product to quote, e.g. `prod-3f2a9c81`. Product IDs come from [`GET /products`](overview.md) — they are not fixed catalog slugs. |
 | `deal_type` | string | Yes | `PG` (Programmatic Guaranteed), `PD` (Preferred Deal), or `PA` (Private Auction) |
 | `impressions` | integer | No | Required for PG deals |
-| `flight_start` | string | No | ISO date, defaults to today |
-| `flight_end` | string | No | ISO date, defaults to today + 30 days |
+| `flight_start` | string | No | ISO date (`YYYY-MM-DD`), defaults to today (UTC). See [Flight dates](#flight-dates) |
+| `flight_end` | string | No | ISO date (`YYYY-MM-DD`), inclusive, defaults to `flight_start` + 30 days |
 | `target_cpm` | Money object | No | Buyer's desired CPM; accepted if above floor. A `Money` object: `{"amount_micros": <int>, "currency": "USD"}`, where `1,000,000` micros = 1 currency unit. Money is never a bare float on the wire. |
 | `buyer_identity` | object | No | `seat_id`, `agency_id`, `advertiser_id`, `dsp_platform` |
+
+### Flight dates
+
+Both dates are calendar dates without a time zone, and both ends are inclusive, so a one-day flight has `flight_end` equal to `flight_start`. "Today" is the UTC date, with one day of grace so a start of today in any time zone is accepted. A quote is rejected with HTTP 400 and no quote is created when:
+
+| `error` | When |
+|---|---|
+| `flight_start_in_past` | `flight_start` is more than one day before today (UTC) |
+| `flight_end_before_start` | `flight_end` is before `flight_start`, including when `flight_start` was defaulted to today |
+| `invalid_flight_dates` | A date is not a valid `YYYY-MM-DD` calendar date (malformed request bodies are already rejected with HTTP 422) |
+
+The same rules and HTTP 400 errors apply to `POST /api/v1/deals/from-template` and `POST /api/v1/deals/curated` (and their MCP tools), and to `POST /api/v1/deals/{deal_id}/migrate`, with one difference: a migrated deal may keep the past start of a flight that is already running, but its end can't be in the past (`flight_end_in_past`). `POST /proposals` reports the same codes as a failed `receive_proposal` stage. For flight changes to a booked deal, see [Change Requests](change-requests.md).
 
 ### Deal Types
 

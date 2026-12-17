@@ -226,8 +226,13 @@ class TestCreateChangeRequest:
                         {
                             "field": "flight_start",
                             "old_value": "2026-04-01",
-                            "new_value": "2026-04-15",
-                        }
+                            "new_value": "2099-04-01",
+                        },
+                        {
+                            "field": "flight_end",
+                            "old_value": "2026-04-30",
+                            "new_value": "2099-04-30",
+                        },
                     ],
                 },
             )
@@ -694,15 +699,15 @@ class TestChangeRequestFlow:
                         {
                             "field": "flight_start",
                             "old_value": "2026-04-01",
-                            "new_value": "2026-05-01",
+                            "new_value": "2099-05-01",
                         },
                         {
                             "field": "flight_end",
                             "old_value": "2026-04-30",
-                            "new_value": "2026-05-31",
+                            "new_value": "2099-05-31",
                         },
                     ],
-                    "proposed_values": {"flight_start": "2026-05-01", "flight_end": "2026-05-31"},
+                    "proposed_values": {"flight_start": "2099-05-01", "flight_end": "2099-05-31"},
                     "requested_by": "agent:buyer-001",
                     "reason": "Advertiser delayed product launch",
                 },
@@ -729,7 +734,7 @@ class TestChangeRequestFlow:
 
             # 4. Verify order updated
             order = await client.get("/api/v1/orders/ORD-TEST001")
-            assert order.json()["metadata"]["flight_start"] == "2026-05-01"
+            assert order.json()["metadata"]["flight_start"] == "2099-05-01"
 
             # 5. Verify CR in list
             crs = await client.get("/api/v1/change-requests?order_id=ORD-TEST001")
