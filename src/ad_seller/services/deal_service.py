@@ -23,6 +23,7 @@ from fastapi import HTTPException
 
 from ..models.currency import format_price, seller_currency
 from ..models.supply_chain import published_schain
+from . import order_service
 from .flight_dates import require_flight_dates
 
 logger = logging.getLogger(__name__)
@@ -449,6 +450,9 @@ async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, A
         current = await storage.get_quote(request.quote_id)
         raise _quote_already_booked((current or {}).get("status"))
     try:
+        await order_service.open_order_for_deal(
+            storage, deal_data, reason=f"Booked from quote {request.quote_id}"
+        )
         await storage.set_quote(request.quote_id, quote, ttl=86400)
         # Store the deal in deal storage (coexists with proposal-based deals).
         # The snapshot fields land on the persisted record so
@@ -458,6 +462,8 @@ async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, A
         try:
             await _claim_quote(storage, request.quote_id, quote, as_read)
             await storage.delete(f"deal:{deal_id}")
+            if deal_data.get("order_id"):
+                await storage.delete_order(deal_data["order_id"])
         except Exception as undo_error:
             logger.warning(
                 "Could not undo the claim on quote %s for deal %s (%s)",
@@ -498,6 +504,9 @@ async def get_deal(deal_id: str) -> dict[str, Any]:
         if datetime.utcnow() > expires:
             deal["status"] = "expired"
             await storage.set_deal(deal_id, deal)
+            await order_service.close_order_for_deal(
+                storage, deal_id, reason="Deal expired before it was activated"
+            )
 
     return deal
 
@@ -749,6 +758,7 @@ async def create_deal_from_template(
     deal_data["schain"] = _build_seller_schain()
 
     storage = await get_storage()
+    await order_service.open_order_for_deal(storage, deal_data, reason="Booked from template")
     await storage.set_deal(deal_id, deal_data)
     await _emit_deal_created(deal_data, source="template")
 
@@ -911,10 +921,15 @@ async def bulk_deal_operations(
                     )
                     continue
                 try:
+                    await order_service.open_order_for_deal(
+                        storage, deal_data, reason=f"Bulk booking from quote {op.quote_id}"
+                    )
                     await storage.set_quote(op.quote_id, quote)
                     await storage.set_deal(deal_id, deal_data)
                 except Exception:
                     await _claim_quote(storage, op.quote_id, quote, as_read)
+                    if deal_data.get("order_id"):
+                        await storage.delete_order(deal_data["order_id"])
                     raise
                 await _emit_deal_created(deal_data, source="bulk")
 
@@ -952,6 +967,9 @@ async def bulk_deal_operations(
                 deal["cancelled_at"] = datetime.utcnow().isoformat() + "Z"
                 deal["cancel_reason"] = op.notes or "Cancelled via bulk operation"
                 await storage.set_deal(op.deal_id, deal)
+                await order_service.close_order_for_deal(
+                    storage, op.deal_id, reason=f"Deal cancelled: {deal['cancel_reason']}"
+                )
 
                 results.append(_result(i, "cancel", True, deal_id=op.deal_id))
 
@@ -1688,11 +1706,15 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
     }
 
     storage = await get_storage()
+    await order_service.open_order_for_deal(
+        storage, deal_data, reason=f"Curated deal by {curator.curator_id}"
+    )
     await storage.set_deal(deal_id, deal_data)
     await _emit_deal_created(deal_data, source="curated")
 
     return {
         "deal_id": deal_id,
+        "order_id": deal_data["order_id"],
         "status": "confirmed",
         "deal_type": request.deal_type,
         "pricing": {
@@ -1793,6 +1815,9 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
             _template_deal_openrtb(new_deal_id, code, new_deal["actual_price_cpm"], new_deal)
         )
 
+    await order_service.open_order_for_deal(
+        storage, new_deal, reason=f"Replacement for deal {deal_id}"
+    )
     await storage.set_deal(new_deal_id, new_deal)
 
     # Deprecate old deal
@@ -1801,6 +1826,9 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
     old_deal["deprecated_reason"] = request.reason or "Replaced by migration"
     old_deal["replacement_deal_id"] = new_deal_id
     await storage.set_deal(deal_id, old_deal)
+    await order_service.close_order_for_deal(
+        storage, deal_id, reason=f"Deal replaced by {new_deal_id}"
+    )
     await _emit_deal_created(new_deal, source="migration")
 
     return {
@@ -1849,6 +1877,9 @@ async def deprecate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         deal["replacement_deal_id"] = request.replacement_deal_id
 
     await storage.set_deal(deal_id, deal)
+    await order_service.close_order_for_deal(
+        storage, deal_id, reason=f"Deal deprecated: {request.reason}"
+    )
 
     return {
         "deal_id": deal_id,

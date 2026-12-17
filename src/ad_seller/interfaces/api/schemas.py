@@ -39,7 +39,7 @@ from iab_agentic_primitives.protocol import DealBookingResponse
 from iab_agentic_primitives.protocol import (
     ProductAvailsSearch as ProductAvailsSearch,  # noqa: PLC0414 — explicit re-export
 )
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ...models.currency import normalize_currency_code, seller_currency
 from ...models.linear_tv import DEMO_PATTERN, DaypartName
@@ -422,12 +422,19 @@ class CreateChangeRequestModel(BaseModel):
     """Request to create a change request for an order."""
 
     idempotency_key: str = Field(min_length=1)
-    order_id: str
+    order_id: Optional[str] = None
+    deal_id: Optional[str] = None
     change_type: str
     diffs: list[FieldDiffModel] = []
     proposed_values: Optional[dict] = None
     reason: str = ""
     requested_by: str = "system"
+
+    @model_validator(mode="after")
+    def _names_order_or_deal(self) -> "CreateChangeRequestModel":
+        if not self.order_id and not self.deal_id:
+            raise ValueError("A change request needs an order_id or a deal_id.")
+        return self
 
 
 class ReviewChangeRequestModel(BaseModel):
@@ -458,6 +465,7 @@ class DealFromTemplateResponse(BaseModel):
     """Response for template-based deal creation."""
 
     deal_id: str
+    order_id: Optional[str] = None
     status: str
     deal_type: str
     product_id: str

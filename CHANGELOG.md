@@ -92,6 +92,30 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   export derives their `openrtb_params` (PG with `ext.guaranteed`) but not the
   top-level `guaranteed`. Storage is not rewritten. A flat deal's `buyer_seat_ids` are
   its `wseat`, as in the Deals API push.
+- Booking a deal opens its order (#189). Quote booking, template booking,
+  curated deals, bulk `create` and migration open an `approved` order
+  (recorded as `draft` → `submitted` → `approved`), and the deal and order
+  link each other through `order_id` and `deal_id`.
+  - For quote booking and bulk `create`, the order is written only after the
+    quote is claimed (#192), so a booking that loses a race opens no order.
+    If a later write fails, the quote is released and the order and deal are
+    removed.
+  - Order responses gain `terms` (deal status, currency, budget, flight and
+    one line with product, deal type, rate and quantity), read from the deal,
+    for the operator only. They are `null` for an order without a deal.
+  - When a deal stops trading, its order is cancelled: a full cancellation
+    effective today (`POST /api/v1/deals/{deal_id}/cancel` or bulk `cancel`),
+    deprecation, migration (the replaced deal) and expiry of a booking never
+    activated. An order already confirmed by an ad server, or completed, keeps
+    its status and gets a `notes` entry instead.
+  - **New behaviour:** `POST /api/v1/orders` (and MCP `create_order`) for a
+    deal that already has an order returns that order instead of a new
+    `draft`.
+  - `GET /api/v1/orders?deal_id=` and MCP `list_orders(deal_id=)` find a
+    deal's order; template and curated bookings also return `order_id`.
+  - `POST /api/v1/change-requests` accepts `deal_id` instead of `order_id`.
+    A `deal_id` and `order_id` that don't match get 422
+    `order_deal_mismatch`, and a deal without an order gets 404.
 - Change requests now check commercial terms against the deal itself:
   - A field must match its change type: flight dates only on a
     `flight_dates` change, impressions on `impressions`, price on
