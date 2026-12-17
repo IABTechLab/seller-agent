@@ -293,7 +293,80 @@ def _agency():
     )
 
 
+@pytest.fixture(autouse=True)
+def _fresh_package_reports():
+    from ad_seller.engines import media_kit_service
+
+    media_kit_service._reported_foreign_packages.clear()
+    yield
+    media_kit_service._reported_foreign_packages.clear()
+
+
 class TestPackageCurrency:
+    async def test_left_out_package_is_logged_once_as_a_warning(
+        self, seller_currency, package_storage, caplog
+    ):
+        await _store_package(package_storage, "usd", "USD")
+        service = _media_kit(package_storage)
+
+        await service.list_packages_public()
+        await service.list_packages_public()
+        await service.get_package_public("usd")
+
+        records = [r for r in caplog.records if "usd left out" in r.getMessage()]
+        assert [r.levelname for r in records] == ["WARNING"]
+
+    @pytest.mark.parametrize("supplied", ["GBP", "gbp", " gbp "])
+    async def test_update_keeps_the_seller_currency(
+        self, seller_currency, package_storage, supplied
+    ):
+        await _store_package(package_storage, "gbp", "GBP")
+        service = _media_kit(package_storage)
+
+        updated = await service.update_package("gbp", {"currency": supplied})
+
+        assert updated.currency == "GBP"
+        assert [p.package_id for p in await service.list_packages_public()] == ["gbp"]
+
+    @pytest.mark.parametrize(
+        ("supplied", "message"),
+        [
+            ("USD", "does not match the seller currency GBP"),
+            ("pounds", "ISO 4217"),
+            ("", "ISO 4217"),
+            (826, "ISO 4217"),
+            (None, "ISO 4217"),
+        ],
+    )
+    async def test_update_to_another_currency_is_refused(
+        self, seller_currency, package_storage, supplied, message
+    ):
+        from fastapi import HTTPException
+
+        await _store_package(package_storage, "gbp", "GBP")
+        service = _media_kit(package_storage)
+
+        with pytest.raises(HTTPException) as refused:
+            await service.update_package("gbp", {"currency": supplied})
+
+        assert refused.value.status_code == 422
+        assert message in str(refused.value.detail)
+        assert (await package_storage.get_package("gbp"))["currency"] == "GBP"
+        assert [p.package_id for p in await service.list_packages_public()] == ["gbp"]
+
+    async def test_update_route_refuses_another_currency(
+        self, seller_currency, package_storage, client
+    ):
+        await _store_package(package_storage, "gbp", "GBP")
+        with patch(
+            "ad_seller.storage.factory.get_storage", AsyncMock(return_value=package_storage)
+        ):
+            resp = await client.put("/packages/gbp", json={"currency": "usd"})
+            listed = await client.get("/media-kit/packages")
+
+        assert resp.status_code == 422, resp.text
+        assert [p["package_id"] for p in listed.json()["packages"]] == ["gbp"]
+
     async def test_packages_in_another_currency_are_left_out(
         self, seller_currency, package_storage, caplog
     ):

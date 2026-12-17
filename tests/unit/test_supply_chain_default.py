@@ -43,21 +43,21 @@ async def test_http_default_chain_when_organization_id_unset():
         body = await get_supply_chain()
 
     assert body.seller_id == "default"
-    assert body.seller_name == "Demo Publisher"
-    assert body.domain == "demo-publisher.example.com"
-    assert len(body.schain) == 1
-    assert body.schain[0].sid == "default"
-    assert body.schain[0].asi == "demo-publisher.example.com"
+    assert body.domain is None
+    assert body.schain == []
 
 
 @pytest.mark.asyncio
 async def test_http_default_chain_keeps_configured_organization_id():
-    settings = SimpleNamespace(seller_organization_id="org-live", sellers_json_path=None)
+    settings = SimpleNamespace(
+        seller_organization_id="org-live", seller_domain="pub.example", sellers_json_path=None
+    )
     with patch("ad_seller.config.get_settings", return_value=settings):
         body = await get_supply_chain()
 
     assert body.seller_id == "org-live"
     assert body.schain[0].sid == "org-live"
+    assert body.schain[0].asi == "pub.example"
 
 
 @pytest.mark.asyncio
@@ -69,4 +69,4 @@ async def test_mcp_default_chain_when_organization_id_unset():
         payload = json.loads(await mcp_get_supply_chain())
 
     assert payload["seller_id"] == "default"
-    assert payload["schain"][0]["sid"] == "default"
+    assert payload["schain"] == []

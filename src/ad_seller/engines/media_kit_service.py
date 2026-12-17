@@ -15,7 +15,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 from ..models.buyer_identity import AccessTier, BuyerContext
-from ..models.currency import format_price
+from ..models.currency import format_price, normalize_currency_code
 from ..models.flow_state import ProductDefinition
 from ..models.media_kit import (
     AuthenticatedPackageView,
@@ -30,6 +30,8 @@ from ..storage.base import StorageBackend
 from .pricing_rules_engine import PricingRulesEngine
 
 logger = logging.getLogger(__name__)
+
+_reported_foreign_packages: set[tuple[str, str]] = set()
 
 
 # =============================================================================
@@ -304,6 +306,19 @@ class MediaKitService:
                 ),
             )
 
+        if "currency" in updates:
+            seller = self._pricing.config.default_currency
+            try:
+                currency = normalize_currency_code(updates["currency"])
+            except ValueError as e:
+                raise HTTPException(status_code=422, detail=str(e)) from e
+            if currency != seller:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Package currency {currency} does not match the seller currency {seller}.",
+                )
+            updates = {**updates, "currency": currency}
+
         package = await self._load_package(package_id)
         if not package:
             return None
@@ -528,12 +543,16 @@ class MediaKitService:
     def _in_seller_currency(self, package: Package) -> bool:
         """Whether a package is priced in the seller currency.
 
-        A package in another currency is left out of buyer reads and logged,
-        so its price is never shown under a currency it was not set in.
+        A package in another currency is left out of buyer reads and logged
+        once, so its price is never shown under a currency it was not set in.
         """
         if package.currency == self._pricing.config.default_currency:
             return True
-        logger.error(
+        reported = (package.package_id, package.currency)
+        if reported in _reported_foreign_packages:
+            return False
+        _reported_foreign_packages.add(reported)
+        logger.warning(
             "Package %s left out: priced in %s, seller currency is %s",
             package.package_id,
             package.currency,
