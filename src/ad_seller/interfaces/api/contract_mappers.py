@@ -54,6 +54,11 @@ from iab_agentic_primitives.protocol import (
 )
 from iab_agentic_primitives.protocol.errors import ErrorCode, ErrorDetail
 
+from ...services.deals_api import (
+    deal_type_code,
+    stored_deal_openrtb_params,
+)
+
 # ---------------------------------------------------------------------------
 # Scalar helpers
 # ---------------------------------------------------------------------------
@@ -395,6 +400,7 @@ def internal_deal_to_shared_deal(data: dict[str, Any]) -> Deal:
             "impressions": data.get("impressions"),
             "flight_start": data.get("flight_start"),
             "flight_end": data.get("flight_end"),
+            "guaranteed": data.get("guaranteed", deal_type_code(data["deal_type"]) == "PG"),
         }
     schain = published_schain(data.get("schain"))
     return Deal(
@@ -413,7 +419,7 @@ def internal_deal_to_shared_deal(data: dict[str, Any]) -> Deal:
         seller_id=data.get("seller_id"),
         expires_at=_parse_dt(data.get("expires_at")),
         activation_instructions=data.get("activation_instructions", {}) or {},
-        openrtb_params=_openrtb_to_shared(data.get("openrtb_params")),
+        openrtb_params=_openrtb_to_shared(stored_deal_openrtb_params(data)),
         supply_chain=SupplyChain(**schain) if schain else None,
         created_at=_parse_dt(data.get("created_at")) or datetime.now(),
     )

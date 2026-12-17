@@ -33,9 +33,9 @@ The same rules and HTTP 400 errors apply to `POST /api/v1/deals/from-template` a
 
 ### Deal Types
 
-- **PG (Programmatic Guaranteed)** --- Fixed price, guaranteed impressions. Requires `impressions` field. Auction type `at=1` (first price).
-- **PD (Preferred Deal)** --- Fixed price, non-guaranteed. Buyer gets first look. Auction type `at=1`.
-- **PA (Private Auction)** --- Floor price, competitive. Multiple buyers can bid. Auction type `at=3` (private auction).
+- **PG (Programmatic Guaranteed)** --- Fixed price, guaranteed impressions. Requires `impressions` field. Auction type `at=3` (fixed price; `bidfloor` is the deal price).
+- **PD (Preferred Deal)** --- Fixed price, non-guaranteed. Buyer gets first look. Auction type `at=3` (fixed price).
+- **PA (Private Auction)** --- Floor price, competitive. Multiple buyers can bid. Auction type `at=1` (first-price auction; `bidfloor` is the floor).
 
 ### Pricing Calculation
 
