@@ -91,8 +91,8 @@ def _proposal_data(price=25.0, product_id="ctv-premium-sports", **overrides):
         "deal_type": "preferred_deal",
         "price": price,
         "impressions": 1_000_000,
-        "start_date": "2026-08-01",
-        "end_date": "2026-08-31",
+        "start_date": "2099-08-01",
+        "end_date": "2099-08-31",
         "buyer_id": "buyer-1",
     }
     data.update(overrides)
@@ -367,8 +367,8 @@ class TestFailedNeverEmptyErrors:
         request.deal_type = "preferred_deal"
         request.price = 20.0
         request.impressions = 1_000_000
-        request.start_date = "2026-08-01"
-        request.end_date = "2026-08-31"
+        request.start_date = "2099-08-01"
+        request.end_date = "2099-08-31"
         request.buyer_id = "buyer-1"
         ctx = MagicMock()
         ctx.get_pricing_key = MagicMock(return_value="agency-1")
@@ -397,8 +397,8 @@ class TestFailedNeverEmptyErrors:
         request.deal_type = "preferred_deal"
         request.price = 20.0
         request.impressions = 1_000_000
-        request.start_date = "2026-08-01"
-        request.end_date = "2026-08-31"
+        request.start_date = "2099-08-01"
+        request.end_date = "2099-08-31"
         request.buyer_id = "buyer-1"
 
         with patch("ad_seller.flows.ProposalHandlingFlow", return_value=flow):

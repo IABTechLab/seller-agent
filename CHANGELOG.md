@@ -34,6 +34,88 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Changed
 
+- Flight dates are validated on every booking path (#178). A flight date is a
+  `YYYY-MM-DD` date or a date-time at midnight; a time of day is rejected. The
+  start and end may be no earlier than yesterday (UTC), the end must be on or
+  after the start, and there is no maximum length. A migrated deal that keeps a
+  running flight may keep its past start, but not a past end.
+  - `POST /api/v1/quotes` and the MCP `request_quote` tool, template, curated
+    and migrate bookings (REST and MCP) return 400 with `invalid_flight_dates`,
+    `flight_start_in_past`, `flight_end_before_start` or `flight_end_in_past`
+    for a window that breaks these rules. Previously a past or inverted window
+    was booked. On `POST /api/v1/quotes` a value that isn't a date, or has a
+    time of day, is still rejected by request validation with 422.
+  - A change request that moves a flight into the past gets 422
+    `validation_failed`; one that inverts it gets 422 `invalid_flight_window`.
+  - A proposal with such a window fails when it is received, before pricing
+    or deal generation.
+- The seller publishes its configured identity in its supply chain, never a
+  placeholder (#180). **Upgrade note:**
+  - `SELLER_DOMAIN` (the selling system's canonical domain, the schain `asi`)
+    and `SELLER_TYPE` (`PUBLISHER`, `INTERMEDIARY` or `BOTH`) are new and
+    optional. An invalid value for either stops the seller at startup.
+  - Without both `SELLER_DOMAIN` and `SELLER_ORGANIZATION_ID`, deals carry no
+    `schain`, `/api/v1/supply-chain` returns an empty `schain`, and a warning is
+    logged at startup.
+  - The chain claims `complete: 1` only for a `PUBLISHER`. A configured seller
+    with no sellers.json and no `SELLER_TYPE` now reports `complete: 0`.
+  - With `SELLERS_JSON_PATH`, the chain has one node for this seller, from its
+    own entry, instead of one node for every seller in the file.
+  - Products and quotes carry `SELLER_ORGANIZATION_ID` as the seller id instead
+    of `seller-premium-pub-001`.
+  - Deals booked before this release stored a placeholder seller
+    (`demo-publisher.example.com`). Their chain is left out of
+    `GET /api/v1/deals/{deal_id}`, deal lists, the generic DSP export and a
+    migrated replacement, so they show no `supply_chain` rather than a false
+    one. Stored records are not rewritten.
+- **Breaking for consumers of `openrtb_params.at`:** OpenRTB `at` follows the
+  deal type everywhere (#158). PG and PD deals are fixed price (`at=3`,
+  `bidfloor` is the deal price) and PA deals are first-price auctions
+  (`at=1`, `bidfloor` is the floor). Quote booking previously emitted the
+  reverse. One builder now serves quote booking, proposal deal generation, the
+  Deals API push and AgentCore direct deals, so `wseat` and `wadomain` are
+  always present (empty means unrestricted) and PG deals carry
+  `ext.guaranteed` and `ext.impressions`. Stored deals are not rewritten:
+  `GET /api/v1/deals/{deal_id}` and the generic DSP export report the `at`
+  their deal type implies, so a stored PA deal that said `at=3` now reads
+  back `at=1`. The push rejects an unknown deal type with 422
+  `invalid_deal_type`. **Upgrade:** a buyer that saved PA deals as fixed
+  price sees them as first-price auctions once it reads them again; refresh
+  stored deal parameters after upgrading.
+- Template and migrated deals carry `guaranteed` and OpenRTB `openrtb_params`
+  (#182). `POST /api/v1/deals/from-template` and the MCP
+  `create_deal_from_template` tool return both, and they are stored with the
+  deal. PG deals report `terms.guaranteed: true`. A migrated deal's parameters
+  are rebuilt from its new type, price, currency, impressions and seats.
+  Template and migrated deals stored before this release get both derived from
+  their deal type and price on `GET /api/v1/deals/{deal_id}`; the generic DSP
+  export derives their `openrtb_params` (PG with `ext.guaranteed`) but not the
+  top-level `guaranteed`. Storage is not rewritten. A flat deal's `buyer_seat_ids` are
+  its `wseat`, as in the Deals API push.
+- Booking a deal opens its order (#189). Quote booking, template booking,
+  curated deals, bulk `create` and migration open an `approved` order
+  (recorded as `draft` → `submitted` → `approved`), and the deal and order
+  link each other through `order_id` and `deal_id`.
+  - For quote booking and bulk `create`, the order is written only after the
+    quote is claimed (#192), so a booking that loses a race opens no order.
+    If a later write fails, the quote is released and the order and deal are
+    removed.
+  - Order responses gain `terms` (deal status, currency, budget, flight and
+    one line with product, deal type, rate and quantity), read from the deal,
+    for the operator only. They are `null` for an order without a deal.
+  - When a deal stops trading, its order is cancelled: a full cancellation
+    effective today (`POST /api/v1/deals/{deal_id}/cancel` or bulk `cancel`),
+    deprecation, migration (the replaced deal) and expiry of a booking never
+    activated. An order already confirmed by an ad server, or completed, keeps
+    its status and gets a `notes` entry instead.
+  - **New behaviour:** `POST /api/v1/orders` (and MCP `create_order`) for a
+    deal that already has an order returns that order instead of a new
+    `draft`.
+  - `GET /api/v1/orders?deal_id=` and MCP `list_orders(deal_id=)` find a
+    deal's order; template and curated bookings also return `order_id`.
+  - `POST /api/v1/change-requests` accepts `deal_id` instead of `order_id`.
+    A `deal_id` and `order_id` that don't match get 422
+    `order_deal_mismatch`, and a deal without an order gets 404.
 - Change requests now check commercial terms against the deal itself:
   - A field must match its change type: flight dates only on a
     `flight_dates` change, impressions on `impressions`, price on
@@ -139,6 +221,12 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- A booking that fails after claiming its quote (#204) now logs a warning
+  when the quote can't be returned to `available` because it changed in the
+  meantime. The warning names the quote and deal and gives the stored
+  status and `deal_id`, so an operator can repair a quote left booked for a
+  deal that doesn't exist. Previously this was silent. Bulk create now also
+  reports the booking's own error when the undo fails, not the undo's.
 - Change requests follow the deal lifecycle (#201). `POST /api/v1/change-requests`
   now needs an API key, and only the operator or the buyer that booked the
   deal may file one (401 without a key, 403 `buyer_mismatch` otherwise), as

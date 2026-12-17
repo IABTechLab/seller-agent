@@ -251,7 +251,12 @@ async def get_setup_status() -> str:
     await _get_storage()  # verify storage is accessible
 
     # Check each area
-    identity_configured = settings.seller_organization_name != "Default Publisher"
+    from ..config.settings import Settings
+
+    identity_configured = (
+        settings.seller_organization_name
+        != Settings.model_fields["seller_organization_name"].default
+    )
     ad_server_configured = _ad_server_configured(settings)
     ssp_configured = bool(settings.ssp_connectors)
 
@@ -383,6 +388,13 @@ async def set_publisher_identity(name: str, domain: str = "", org_id: str = "") 
     denied = await _deny_unless_operator()
     if denied:
         return denied
+
+    from ..models.supply_chain import normalize_domain
+
+    try:
+        domain = normalize_domain(domain) or ""
+    except ValueError as exc:
+        return json.dumps({"error": "invalid_domain", "message": str(exc)})
 
     # Write to .env file
     _update_env("SELLER_ORGANIZATION_NAME", name)
@@ -798,6 +810,8 @@ async def create_deal_from_template(
             "flight_end": deal_data["flight_end"],
             "buyer_tier": deal_data["buyer_tier"],
             "activation_instructions": deal_data["activation_instructions"],
+            "guaranteed": deal_data["guaranteed"],
+            "openrtb_params": deal_data["openrtb_params"],
             "schain": deal_data["schain"],
             "created_at": deal_data["created_at"],
         }
@@ -1027,8 +1041,8 @@ async def bulk_deal_operations(operations: str) -> str:
 async def create_order(deal_id: str = "", quote_id: str = "", metadata: str = "") -> str:
     """Create a new order and persist its state machine.
 
-    Mirrors ``POST /api/v1/orders`` — an MCP-only flow previously had no
-    way to turn a booked deal into an order, dead-ending at "distributed".
+    Mirrors ``POST /api/v1/orders``. A booked deal already has its order,
+    which is returned instead of a second one.
     ``metadata`` is optional, passed as a JSON object string
     (e.g. '{"campaign": "spring-2026"}').
     """
@@ -1066,14 +1080,14 @@ async def create_order(deal_id: str = "", quote_id: str = "", metadata: str = ""
 
 
 @mcp.tool()
-async def list_orders(limit: int | None = 50) -> str:
-    """List orders and their current states."""
+async def list_orders(limit: int | None = 50, deal_id: str = "") -> str:
+    """List orders and their current states, optionally only the order of one deal."""
     limit = limit or 50
     from ..services import order_service
 
-    # The REST GET /api/v1/orders endpoint filters only by status; the historic
-    # ``limit`` query param was ignored server-side, so it is a no-op here too.
-    return await _service_json(order_service.list_orders(status=None))
+    # The REST GET /api/v1/orders endpoint filters only by status and deal; the
+    # historic ``limit`` query param was ignored server-side, so it is a no-op here too.
+    return await _service_json(order_service.list_orders(status=None, deal_id=deal_id or None))
 
 
 @mcp.tool()
@@ -1219,78 +1233,9 @@ async def set_approval_gates(
 @mcp.tool()
 async def get_supply_chain() -> str:
     """Get the seller's supply chain transparency info (sellers.json format)."""
-    from ..config import seller_id_or_default
-    from ..models.supply_chain import build_schain_from_sellers_json, load_sellers_json
+    from ..models.supply_chain import describe_supply_chain
 
-    settings = _get_settings()
-    seller_domain = getattr(settings, "seller_domain", "demo-publisher.example.com")
-    seller_name = getattr(settings, "seller_name", "Demo Publisher")
-    seller_id = seller_id_or_default(settings)
-    sellers_json_path = getattr(settings, "sellers_json_path", None)
-    deal_types = ["programmatic_guaranteed", "preferred_deal", "private_auction"]
-
-    sellers_json = load_sellers_json(sellers_json_path)
-
-    if sellers_json:
-        primary = next(
-            (s for s in sellers_json.sellers if s.seller_id == seller_id),
-            sellers_json.sellers[0] if sellers_json.sellers else None,
-        )
-        schain_obj = build_schain_from_sellers_json(sellers_json, seller_id)
-        schain_nodes = [
-            {
-                "asi": node.asi,
-                "sid": node.sid,
-                "name": node.name or "",
-                "domain": node.domain or node.asi,
-                "seller_type": next(
-                    (s.seller_type for s in sellers_json.sellers if s.seller_id == node.sid),
-                    "PUBLISHER",
-                ),
-                "is_direct": (node == schain_obj.nodes[0]) if schain_obj.nodes else False,
-                "comment": next(
-                    (s.comment for s in sellers_json.sellers if s.seller_id == node.sid), None
-                ),
-            }
-            for node in schain_obj.nodes
-        ]
-        return _dumps(
-            {
-                "seller_id": primary.seller_id if primary else seller_id,
-                "seller_name": primary.name if primary else seller_name,
-                "seller_type": primary.seller_type if primary else "PUBLISHER",
-                "domain": primary.domain if primary else seller_domain,
-                "is_direct": primary.seller_type == "PUBLISHER" if primary else True,
-                "supported_deal_types": deal_types,
-                "contact_email": sellers_json.contact_email,
-                "schain": schain_nodes,
-                "version": sellers_json.version,
-            }
-        )
-
-    return _dumps(
-        {
-            "seller_id": seller_id,
-            "seller_name": seller_name,
-            "seller_type": "PUBLISHER",
-            "domain": seller_domain,
-            "is_direct": True,
-            "supported_deal_types": deal_types,
-            "contact_email": None,
-            "schain": [
-                {
-                    "asi": seller_domain,
-                    "sid": seller_id,
-                    "name": seller_name,
-                    "domain": seller_domain,
-                    "seller_type": "PUBLISHER",
-                    "is_direct": True,
-                    "comment": "Direct seller — no intermediaries",
-                }
-            ],
-            "version": "1.0",
-        }
-    )
+    return _dumps(describe_supply_chain(_get_settings()))
 
 
 @mcp.tool()
