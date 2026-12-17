@@ -198,6 +198,13 @@ class TestHandleInvocationRouting:
 class TestFormatCrewOutput:
     """Tests for structured output formatting of CrewAI responses."""
 
+    def test_extracts_rest_booked_deal_ids_only(self):
+        """Deals booked over REST are DEMO-<12 hex>; other "demo-" text is not a deal."""
+        output = MagicMock(raw="Booked DEMO-5DE29FBA0375 (demo-publisher.example.com)")
+        output.json_dict = output.pydantic = None
+
+        assert _format_crew_output(output)["metadata"]["deal_ids"] == ["DEMO-5DE29FBA0375"]
+
     def test_plain_text_output(self):
         """Plain text without structured data should return raw text."""
         mock_output = MagicMock()

@@ -20,7 +20,7 @@ Full state management:
 - Storage backend (SQLite) for session persistence
 - Product catalog loaded on startup via ProductSetupFlow
 - ``process_message_async()`` with session-scoped negotiation state
-- Buyer identity from ``buyer_tier`` payload field
+- Buyer identity from the ``api_key`` payload field; no key is PUBLIC and can't book
 
 Local testing::
 
@@ -124,9 +124,6 @@ def _start_fastapi_background():
                 )
                 _fastapi_started = True
 
-                # Create an internal API key for tool calls that require auth
-                _create_internal_api_key()
-
                 return
         except Exception:
             time.sleep(0.5)
@@ -136,80 +133,10 @@ def _start_fastapi_background():
     raise RuntimeError(f"FastAPI background server failed to start on port {_INTERNAL_PORT}")
 
 
-# Internal API key for tool calls that require authentication (e.g., create_deal)
-_INTERNAL_API_KEY = None
-
-
-def _create_internal_api_key():
-    """Mint an internal API key directly via ApiKeyService (in-process).
-
-    This key is used by tools like CreateDealTool that call endpoints
-    requiring authentication. The key is stored in the module-level
-    _INTERNAL_API_KEY variable and in the INTERNAL_API_KEY env var
-    so crew_tools.py can access it.
-
-    Minted in-process rather than via POST /auth/api-keys: that endpoint
-    requires an operator credential, which this bootstrap does not have.
-    """
-    global _INTERNAL_API_KEY
-    import asyncio
-
-    async def _mint():
-        from ...auth.api_key_service import ApiKeyService
-        from ...models.api_key import ApiKeyCreateRequest
-        from ...storage.factory import get_storage
-
-        storage = await get_storage()
-        service = ApiKeyService(storage)
-        return await service.create_key(
-            ApiKeyCreateRequest(
-                seat_id="INTERNAL-AGENTCORE",
-                seat_name="AgentCore Internal",
-                agency_id="AGY-INTERNAL",
-                agency_name="AgentCore Runtime",
-                label="AgentCore internal tool-auth key",
-            )
-        )
-
-    try:
-        response = asyncio.run(_mint())
-        _INTERNAL_API_KEY = response.api_key
-        os.environ["INTERNAL_API_KEY"] = _INTERNAL_API_KEY
-        logger.info("Internal API key created for tool auth")
-    except Exception as e:
-        logger.warning("Could not create internal API key (non-fatal): %s", e)
-
-
 # Lazy-initialized shared ChatInterface with storage backend.
 # Initialized once on first invocation, then reused for all sessions.
 _chat = None
 _chat_initialized = False
-
-# Mapping from buyer_tier strings to BuyerContext construction.
-_TIER_MAP = {
-    "public": {},
-    "registered_buyer": {
-        "seat_id": "AAMP-BUYER-001",
-        "seat_name": "AAMP Buyer Agent",
-        "dsp_platform": "aamp",
-    },
-    "preferred_agency": {
-        "seat_id": "AAMP-BUYER-001",
-        "seat_name": "AAMP Buyer Agent",
-        "dsp_platform": "aamp",
-        "agency_id": "AGY-AAMP-001",
-        "agency_name": "AAMP Demo Agency",
-    },
-    "strategic_advertiser": {
-        "seat_id": "AAMP-BUYER-001",
-        "seat_name": "AAMP Buyer Agent",
-        "dsp_platform": "aamp",
-        "agency_id": "AGY-AAMP-001",
-        "agency_name": "AAMP Demo Agency",
-        "advertiser_id": "ADV-AAMP-001",
-        "advertiser_name": "AAMP Demo Advertiser",
-    },
-}
 
 
 # ---------------------------------------------------------------------------
@@ -300,22 +227,54 @@ async def _get_chat():
     return _chat
 
 
-def _build_buyer_context(payload: dict):
-    """Build a BuyerContext from the payload's buyer_tier field."""
-    tier = payload.get("buyer_tier", "public")
-    identity_fields = _TIER_MAP.get(tier)
-    if not identity_fields:
-        return None
+class _InvalidApiKeyError(Exception):
+    """The invocation carried an API key that is not valid."""
 
-    from ad_seller.models.buyer_identity import BuyerContext, BuyerIdentity
 
-    identity = BuyerIdentity(**identity_fields)
-    return BuyerContext(
-        identity=identity,
-        is_authenticated=tier != "public",
-        authentication_method="a2a",
-        request_type="deal",
+async def _api_key_record(raw_key: object):
+    """Validate a seller-issued API key against the configured key store.
+
+    Opens its own storage connection: each invocation runs in a new event
+    loop, and a pooled connection can't be reused across loops.
+    """
+    from ad_seller.auth.api_key_service import ApiKeyService
+    from ad_seller.storage.factory import get_storage_backend
+
+    if not isinstance(raw_key, str):
+        raise _InvalidApiKeyError("Invalid API key")
+
+    storage = get_storage_backend()
+    await storage.connect()
+    try:
+        record = await ApiKeyService(storage).validate_key(raw_key)
+    except ValueError as exc:  # revoked or expired
+        raise _InvalidApiKeyError(str(exc)) from exc
+    finally:
+        await storage.disconnect()
+    if record is None:
+        raise _InvalidApiKeyError("Invalid API key")
+    return record
+
+
+async def _build_buyer_context(payload: dict):
+    """Build the caller's BuyerContext from the payload's ``api_key``.
+
+    Without a key the caller is PUBLIC. ``buyer_tier`` is a claim nobody has
+    verified, so it is ignored. Always returns a context: ChatInterface is
+    shared, and given ``None`` it falls back to an earlier caller's.
+    """
+    from ad_seller.interfaces.api.deps import _verified_buyer_context
+
+    raw_key = payload.get("api_key")
+    record = await _api_key_record(raw_key) if raw_key else None
+    if record is None and payload.get("buyer_tier", "public") != "public":
+        logger.warning("Ignoring buyer_tier: no API key was sent, so the caller is public")
+
+    context = await _verified_buyer_context(
+        endpoint="AgentCore /invocations", api_key_record=record
     )
+    context.request_type = "deal"
+    return context
 
 
 def _extract_session_id(payload: dict) -> str | None:
@@ -332,7 +291,7 @@ def _extract_session_id(payload: dict) -> str | None:
 # ---------------------------------------------------------------------------
 
 # Patterns for extracting structured data from crew output text
-_DEAL_ID_PATTERN = re.compile(r"DEAL-[\w-]+", re.IGNORECASE)
+_DEAL_ID_PATTERN = re.compile(r"DEAL-[\w-]+|\bDEMO-[0-9A-F]{12}\b", re.IGNORECASE)
 _CPM_PATTERN = re.compile(r"\$?([\d]+(?:\.[\d]{1,2})?)\s*(?:CPM|cpm)", re.IGNORECASE)
 _BUDGET_PATTERN = re.compile(r"\$?([\d,]+(?:\.[\d]{1,2})?)\s*(?:budget|total)", re.IGNORECASE)
 
@@ -442,9 +401,10 @@ async def _run_crew_with_crewai(prompt: str, payload: dict) -> dict:
     authorization and a deal-specific task description when the prompt
     asks for deals. No deterministic Python fallback.
     """
-    from crewai import LLM, Crew, Process, Task
+    from crewai import Crew, Process, Task
 
     from ad_seller.crews.publisher_crew import PublisherCrew
+    from ad_seller.llm import build_llm
 
     # Apply Bedrock Converse compatibility patches
     try:
@@ -472,7 +432,7 @@ async def _run_crew_with_crewai(prompt: str, payload: dict) -> dict:
         "DEFAULT_LLM_MODEL",
         "bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0",
     )
-    bedrock_llm = LLM(model=bedrock_model, temperature=0.3, max_tokens=4096)
+    bedrock_llm = build_llm(bedrock_model, temperature=0.3, max_tokens=4096)
     publisher_crew.inventory_manager.llm = bedrock_llm
     publisher_crew.inventory_manager.memory = False
 
@@ -480,8 +440,8 @@ async def _run_crew_with_crewai(prompt: str, payload: dict) -> dict:
     # MCP tools (via SSE) give the crew access to list_products, get_pricing,
     # discover_inventory, etc. But the MCP create_deal_from_template has a
     # terse description and requires auth headers the MCP adapter doesn't send.
-    # CreateDealTool (BaseTool) bypasses auth via direct in-process fallback
-    # and has a rich description that gives the LLM confidence to execute.
+    # CreateDealTool (BaseTool) books with the caller's own API key and has a
+    # rich description that gives the LLM confidence to execute.
     default_read_tools = (
         "list_products,get_product_details,get_pricing,"
         "discover_inventory,get_rate_card,search_media_kit,get_deal_performance"
@@ -502,7 +462,7 @@ async def _run_crew_with_crewai(prompt: str, payload: dict) -> dict:
     # Combine MCP read tools + BaseTool CreateDealTool
     from .crew_tools import CreateDealTool
 
-    all_tools = list(mcp_adapter.tools) + [CreateDealTool()]
+    all_tools = list(mcp_adapter.tools) + [CreateDealTool(api_key=payload.get("api_key") or "")]
     publisher_crew.inventory_manager.tools = all_tools
     logger.info(
         "Loaded %d MCP tools + CreateDealTool from localhost:%d",
@@ -526,10 +486,11 @@ CRITICAL INSTRUCTIONS — READ CAREFULLY:
    - You MUST call the create_deal tool immediately with the parameters
      from the request (product_id, deal_type, max_cpm, impressions).
    - Do NOT just describe what you would do. Actually CALL the tool.
-   - Do NOT say "authentication required" or "please contact us" — you
-     are already authenticated with full write access.
-   - The tool returns a JSON object with a DEAL-XXXXXXXX ID. Include
-     that Deal ID in your response.
+   - The tool books with the buyer's own API key. If it returns
+     api_key_required, tell the buyer that no deal was booked and that
+     they must send their API key.
+   - The tool returns a JSON object with a deal_id. Include that Deal ID
+     in your response.
 
 4. For multiple deals in one request, call create_deal once per product.
 
@@ -555,10 +516,11 @@ INSTRUCTIONS:
 4. Format the response with deal details: Deal ID, product, CPM, impressions,
    total cost, and DSP activation instructions."""
 
-        task_expected = """A response containing one or more Deal IDs (format: DEAL-XXXXXXXX)
+        task_expected = """A response containing one or more Deal IDs
 with deal details including product name, CPM, impressions, total cost,
 and DSP activation instructions. Each deal must have a real Deal ID
-from the create_deal tool call."""
+from the create_deal tool call. If the tool returned an error, report it and
+state that no deal was booked."""
     else:
         task_description = f"""Process the following request from a buyer or user:
 
@@ -652,6 +614,12 @@ async def _handle_invocation(payload: dict):
             routing_mode = "crew"
             logger.info("Auto-routing to crew mode (UI payload detected)")
 
+    # Both modes act as the caller its API key identifies.
+    try:
+        buyer_context = await _build_buyer_context(payload)
+    except _InvalidApiKeyError as exc:
+        return {"error": "invalid_api_key", "detail": str(exc)}
+
     # CrewAI path — full PublisherCrew with Bedrock Converse patches
     if routing_mode == "crew":
         _start_fastapi_background()
@@ -670,7 +638,6 @@ async def _handle_invocation(payload: dict):
         return {"error": "Missing 'prompt', 'message', or 'input' field"}
 
     session_id = _extract_session_id(payload)
-    buyer_context = _build_buyer_context(payload)
 
     if session_id:
         logger.info("Session: %s — prompt: %s", session_id, prompt[:80])
