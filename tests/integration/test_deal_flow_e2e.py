@@ -544,7 +544,7 @@ async def test_booking_held_for_seller_approval_is_reported(monkeypatch):
     """With the seller's approval gate on, book_deal returns pending_approval and no deal_id."""
     from ad_seller.services import deal_service
 
-    async def held(request):
+    async def held(request, buyer_id=None):
         return {
             "status": "pending_approval",
             "quote_id": request.quote_id,
@@ -834,7 +834,7 @@ class TestBookingAQuoteFromChat:
     async def test_held_reply_says_how_to_book(self, monkeypatch):
         from ad_seller.services import deal_service
 
-        async def held(request):
+        async def held(request, buyer_id=None):
             return {"status": "pending_approval", "quote_id": request.quote_id}
 
         monkeypatch.setattr(deal_service, "book_deal", held)
@@ -877,3 +877,68 @@ class TestBookingAQuoteFromChat:
         assert first["deal"] is not None
         assert second["deal"] is None
         assert "couldn't be created" in second["response"]
+
+
+class TestChatDealHasAnOwner:
+    """A deal booked with an API key belongs to that buyer, as it does over REST."""
+
+    @staticmethod
+    def _key(key_id="key-1", **identity):
+        from unittest.mock import MagicMock
+
+        from ad_seller.models.api_key import ApiKeyRole
+
+        return MagicMock(identity=BuyerIdentity(**identity), role=ApiKeyRole.BUYER, key_id=key_id)
+
+    @staticmethod
+    async def _call(method, path, record, body=None):
+        import httpx
+
+        from ad_seller.interfaces.api.main import _get_optional_api_key_record, app
+
+        app.dependency_overrides[_get_optional_api_key_record] = lambda: record
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+                return await c.request(method, path, json=body)
+        finally:
+            app.dependency_overrides.clear()
+
+    async def _book(self, record, text="book a display deal for 500k impressions"):
+        from ad_seller.services import deal_service, session_service
+
+        session = (await self._call("POST", "/sessions", record, {})).json()["session_id"]
+        reply = await self._call("POST", f"/sessions/{session}/messages", record, {"message": text})
+        assert reply.status_code == 200, reply.text
+        stored = await session_service.get_session_record(session)
+        return await deal_service.get_deal(stored["negotiation"]["active_deal_ids"][0])
+
+    async def test_owner_is_the_keys_full_identity(self):
+        deal = await self._book(self._key(agency_id="ag-1", advertiser_id="adv-1"))
+        assert deal["buyer_id"] == "agency:ag-1|advertiser:adv-1"
+
+    async def test_only_the_booking_buyer_can_cancel(self):
+        owner = self._key(agency_id="ag-1", advertiser_id="adv-1")
+        other = self._key("key-2", agency_id="ag-2", advertiser_id="adv-1")
+        deal = await self._book(owner)
+        path = f"/api/v1/deals/{deal['deal_id']}/cancel"
+        body = {"cancel_pct": 1.0, "reason": "Campaign pulled"}
+
+        assert (await self._call("POST", path, other, body)).status_code == 403
+        cancelled = await self._call("POST", path, owner, body)
+        assert cancelled.status_code == 200, cancelled.text
+
+    @pytest.mark.parametrize("method", ["a2a", None])
+    async def test_identity_without_a_key_records_no_owner(self, method):
+        from ad_seller.services import deal_service
+
+        ctx = BuyerContext(
+            identity=BuyerIdentity(agency_id="ag-1", agency_name="Test Agency"),
+            is_authenticated=True,
+            authentication_method=method,
+        )
+        result = await TestDealRequestFlowE2E()._run_steps(
+            "create a display deal for 500k impressions", buyer_context=ctx
+        )
+        stored = await deal_service.get_deal(result["deal"]["deal_id"])
+        assert stored.get("buyer_id") is None

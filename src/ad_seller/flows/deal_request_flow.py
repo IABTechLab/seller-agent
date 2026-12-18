@@ -226,6 +226,20 @@ def _detail_message(exc: Exception) -> str:
     return str(detail or exc)
 
 
+def _verified_owner(buyer_context: Optional[BuyerContext]) -> Optional[str]:
+    """The owner to record on a booked deal, as ``POST /api/v1/deals`` does.
+
+    Only an API key issued by the seller proves who the buyer is. An
+    identity from an AgentCore payload or the CLI records no owner, so only
+    the operator can change those deals.
+    """
+    from ..services.deal_lifecycle_service import owner_identity
+
+    if buyer_context is None or buyer_context.authentication_method != "api_key":
+        return None
+    return owner_identity(buyer_context.identity)
+
+
 async def _own_quote(state: Any, quote_id: str) -> Optional[dict[str, Any]]:
     """The stored quote ``quote_id`` if it was issued to this buyer.
 
@@ -479,7 +493,8 @@ class DealRequestFlow(Flow[DealRequestState]):
                     buyer_identity=None,
                     notes="Booked via seller chat",
                     audience_plan=None,
-                )
+                ),
+                buyer_id=_verified_owner(self.state.buyer_context),
             )
         except HTTPException as exc:
             _fail(self.state, f"The deal couldn't be created: {_detail_message(exc)}")
