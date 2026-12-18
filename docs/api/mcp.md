@@ -45,10 +45,14 @@ inventory sync, deal push/distribute, GAM reporting, etc.) require an
 **operator** API key over HTTP transports. Pass it as
 `Authorization: Bearer <key>` or `X-Api-Key: <key>` (see Cursor/Codex examples
 above). Bootstrap the first key with `ad-seller create-operator-key` —
-[Authentication](authentication.md). Every way of running this server
-(`/mcp/`, `/mcp-sse/sse`, `python -m ad_seller.interfaces.mcp_server`) serves
-HTTP, so admin tools always need the operator key; Claude Desktop reaches a
-local server through the `mcp-remote` bridge with the key in a header.
+[Authentication](authentication.md). This includes `create_curated_deal`,
+`migrate_deal`, `deprecate_deal`, `bulk_deal_operations` and
+`troubleshoot_deal`. Buyer write tools (`request_quote`, `create_order`) need
+any valid API key unless `ALLOW_ANONYMOUS_BUYER_WRITES=true`. Every way of
+running this server (`/mcp/`, `/mcp-sse/sse`,
+`python -m ad_seller.interfaces.mcp_server`) serves HTTP, so admin tools always
+need the operator key and buyer write tools always need a key; Claude Desktop
+reaches a local server through the `mcp-remote` bridge with the key in a header.
 
 ## Available Tools (41)
 

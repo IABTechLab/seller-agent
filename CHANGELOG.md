@@ -198,6 +198,17 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 - Booking (POST /api/v1/deals) now requires a verified buyer key matching
   the quote; the MCP deal-from-template tool is operator-gated. Previously
   anonymous callers could book any quote.
+- Write routes now require a seller-issued API key. Keyless quotes,
+  proposals, counters, negotiation messages, sessions, orders and change
+  requests get 401 `authentication_required`, as do the MCP write tools
+  `request_quote` and `create_order`. Bulk, curated, migrate and deprecate
+  (REST and MCP) and `GET /deals/{id}/buyer-status` are operator-only. A
+  session belongs to the key that opened it. Discovery, pricing and
+  media-kit search stay keyless; legacy `POST /deals` is left to #157.
+  **Keyless writes fail on upgrade:** issue each buyer a key first
+  (buyer-agent needs buyer-agent#161 or later) or set
+  `ALLOW_ANONYMOUS_BUYER_WRITES=true` for the transition (see "Upgrading"
+  in `docs/api/authentication.md`).
 - The operator rate card now drives pricing: matching entries override
   catalog base CPM for quotes, bookings, and negotiation anchors (floors
   still apply); previously it was stored but never read (issue #69).
