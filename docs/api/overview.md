@@ -146,6 +146,7 @@ Registry reads are public; mutations require an operator credential.
 | POST | `/api/v1/deals` | Book a deal from a previously issued quote |
 | GET | `/api/v1/deals` | List stored deals (operator; optional wire-status filter) |
 | GET | `/api/v1/deals/{deal_id}` | Get the current status of a deal |
+| POST | `/api/v1/deals/{deal_id}/migrate` | Replace a deal, keeping lineage (operator only: no key 401, buyer key 403). The agreed price carries over when product, deal type and impressions are unchanged and it clears the product floor; otherwise the replacement is re-priced at the caller's verified tier, which for the operator is the public list price. A curated deal is re-priced as it was created, base price plus the curator's fee. `max_cpm` is only a cap (422 `below_floor_price`) |
 | POST | `/api/v1/deals/{deal_id}/cancel` | Cancel all or part of a deal (booking buyer or operator) |
 | POST | `/api/v1/deals/{deal_id}/makegoods` | Request makegood inventory (booking buyer or operator) |
 | GET | `/api/v1/deals/{deal_id}/makegoods` | List a deal's makegood requests (booking buyer or operator) |
@@ -164,6 +165,36 @@ The buyer is matched on its exact identity, so keep the same agency, advertiser 
 - A deal already closed (`deprecated`, `expired`, `completed`, `failed`) or whose flight has ended gets 409. Repeating a full cancellation returns the existing one; an `idempotency_key` makes any retry return the original result.
 
 `POST /api/v1/deals/{deal_id}/makegoods` takes `{"shortfall_grps", "original_daypart", "target_demo", "preferred_dayparts", "notes", "idempotency_key"}` and returns 202 with the recorded request (`status: "pending_review"`) for the operator to act on. Replacement inventory is offered separately. Cancelled, deprecated, expired and failed deals get 409.
+
+### OpenRTB `ext` on PG deals
+
+A PG deal's OpenRTB parameters carry `ext: {"guaranteed": true, "impressions": N}`,
+with `impressions` taken from the quote, proposal or pushed deal when it sets a count.
+PD and PA deals have no `ext`.
+
+Where `ext` appears:
+
+| Output | `ext` |
+|--------|-------|
+| Stored deal record | Yes |
+| `GET /api/v1/deals/export?format=generic` (and the MCP `export_deals` tool) | Yes |
+| Legacy `POST /deals` response | Yes |
+| `POST /api/v1/deals/from-template` response (and the MCP `create_deal_from_template` tool) | Yes |
+| `POST /api/v1/deals/push` (IAB Deal object `openrtb_params`) | Yes |
+| `POST /api/v1/deals` booking response | No |
+| `GET /api/v1/deals` and `GET /api/v1/deals/{deal_id}` | No |
+
+The last two use the shared `DealBookingResponse` from `iab-agentic-primitives`,
+whose `OpenRTBParams` has no `ext` field, so `ext` is dropped there. The
+guaranteed count is still on those responses as `deal.terms.impressions`.
+Carrying `ext` there needs an `ext` field on the shared `OpenRTBParams`.
+
+Deals booked from a template, and deals replaced by migration, store their
+OpenRTB parameters and a `guaranteed` flag like quote-booked deals; a migrated
+deal's parameters follow its new type, price, impressions and seats. Template
+or migrated deals stored before that get parameters and `terms.guaranteed`
+derived from their deal type and price on `GET /api/v1/deals/{deal_id}` and in
+the generic export; the stored record is not rewritten.
 
 ## Orders
 

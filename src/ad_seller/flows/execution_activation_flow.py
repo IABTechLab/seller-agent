@@ -22,6 +22,7 @@ from ..clients import UnifiedClient, get_ad_server_client
 from ..events.helpers import emit_event
 from ..events.models import EventType
 from ..models.core import DealType, ExecutionOrderStatus
+from ..models.currency import seller_currency
 from ..models.flow_state import (
     ExecutionStatus,
     SellerFlowState,
@@ -167,6 +168,7 @@ class ExecutionActivationFlow(Flow[ExecutionState]):
                     else str(deal.deal_type),
                     floor_price_micros=floor_micros,
                     fixed_price_micros=fixed_micros,
+                    currency=deal.currency,
                 )
 
                 self.state.ad_server_entity_id = result.id
@@ -219,6 +221,7 @@ class ExecutionActivationFlow(Flow[ExecutionState]):
                     order_id=order.id,
                     name=f"Line-{self.state.execution_order_id}",
                     cost_micros=int(proposal_data.get("price", 0) * 1_000_000),
+                    currency=proposal_data.get("currency") or seller_currency(),
                     impressions_goal=proposal_data.get("impressions", -1),
                 )
 

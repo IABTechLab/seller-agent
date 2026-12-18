@@ -28,6 +28,8 @@ from httpx import ASGITransport  # noqa: E402
 
 from ad_seller.interfaces.api import deps  # noqa: E402
 from ad_seller.interfaces.api.main import _get_optional_api_key_record, app  # noqa: E402
+from ad_seller.models.api_key import ApiKeyRole  # noqa: E402
+from ad_seller.models.buyer_identity import BuyerIdentity  # noqa: E402
 from ad_seller.services import deal_service  # noqa: E402
 from ad_seller.storage.sqlite_backend import SQLiteBackend  # noqa: E402
 from tests.unit.test_curated_deal import _catalog, _make_product  # noqa: E402
@@ -154,9 +156,16 @@ async def storage(tmp_path):
 
 @pytest.fixture
 async def client(storage):
-    catalog = _catalog(_make_product(product_id=_PRODUCT_ID, base_cpm=45.0, floor_cpm=35.0))
+    catalog = _catalog(
+        _make_product(product_id=_PRODUCT_ID, base_cpm=45.0, floor_cpm=12.0, inventory_type="ctv"),
+        _make_product(
+            product_id="other-product", base_cpm=20.0, floor_cpm=8.0, inventory_type="ctv"
+        ),
+    )
     app.dependency_overrides[_get_optional_api_key_record] = lambda: None
-    app.dependency_overrides[deps._require_operator_api_key_record] = lambda: MagicMock()
+    app.dependency_overrides[deps._require_operator_api_key_record] = lambda: MagicMock(
+        role=ApiKeyRole.OPERATOR, identity=BuyerIdentity()
+    )
     with (
         patch("ad_seller.storage.factory.get_storage", AsyncMock(return_value=storage)),
         patch(
@@ -306,22 +315,32 @@ class TestMigrate:
         assert final["amount_micros"] == round(cpm * 1_000_000)
         assert (await storage.get_deal(deal["deal_id"]))["status"] == "deprecated"
 
-    async def test_max_cpm_still_overrides_the_old_price(self, client, storage):
+    async def test_max_cpm_above_the_old_price_is_only_a_cap(self, client, storage):
         await _seed(storage, _curated())
 
         result = await self._migrate(client, "CUR-1", max_cpm=18.0)
 
-        assert result["new_deal"]["actual_price_cpm"] == 18.0
+        assert result["new_deal"]["actual_price_cpm"] == 16.5
 
-    async def test_deal_with_null_pricing_migrates(self, client, storage):
+    async def test_deal_with_null_pricing_is_repriced(self, client, storage):
         await _seed(
             storage,
-            {"deal_id": "NULLPRICING", "deal_type": "PD", "status": "confirmed", "pricing": None},
+            {
+                "deal_id": "NULLPRICING",
+                "deal_type": "PD",
+                "status": "confirmed",
+                "product_id": _PRODUCT_ID,
+                "pricing": None,
+            },
         )
 
         result = await self._migrate(client, "NULLPRICING")
 
-        assert result["new_deal"]["actual_price_cpm"] is None
+        assert result["new_deal"]["migration_pricing"] == {
+            "basis": "repriced",
+            "previous_cpm": None,
+        }
+        assert result["new_deal"]["actual_price_cpm"] >= 12.0
 
     async def test_quote_booked_replacement_keeps_product_terms_and_currency(self, client, storage):
         old = _quote_booked()

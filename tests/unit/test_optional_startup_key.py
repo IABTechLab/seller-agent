@@ -165,8 +165,8 @@ def _proposal_data(price=25.0, product_id="ctv-premium-sports"):
         "deal_type": "preferred_deal",
         "price": price,
         "impressions": 1_000_000,
-        "start_date": "2026-08-01",
-        "end_date": "2026-08-31",
+        "start_date": "2099-08-01",
+        "end_date": "2099-08-31",
         "buyer_id": "buyer-1",
     }
 

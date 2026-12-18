@@ -4,7 +4,7 @@
 """Unit tests for Change Request Management."""
 
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -25,6 +25,7 @@ from httpx import ASGITransport  # noqa: E402
 
 from ad_seller.interfaces.api import deps as api_deps  # noqa: E402
 from ad_seller.interfaces.api.main import _get_optional_api_key_record, app  # noqa: E402
+from ad_seller.models.api_key import ApiKeyRole  # noqa: E402
 from ad_seller.models.change_request import (  # noqa: E402
     ChangeRequest,
     ChangeSeverity,
@@ -36,6 +37,8 @@ from ad_seller.models.change_request import (  # noqa: E402
 
 # Exercises the anonymous PUBLIC-tier path, which is opt-in.
 pytestmark = pytest.mark.usefixtures("anonymous_buyer_writes")
+
+OPERATOR = SimpleNamespace(role=ApiKeyRole.OPERATOR)
 
 # =============================================================================
 # Fixtures
@@ -82,10 +85,10 @@ def mock_storage():
 
 @pytest.fixture
 def client(mock_storage):
-    app.dependency_overrides[_get_optional_api_key_record] = lambda: None
+    app.dependency_overrides[_get_optional_api_key_record] = lambda: OPERATOR
     # CR review/apply are operator-gated; these tests exercise the CR
     # lifecycle, not auth (covered in test_operator_auth.py).
-    app.dependency_overrides[api_deps._require_operator_api_key_record] = lambda: None
+    app.dependency_overrides[api_deps._require_operator_api_key_record] = lambda: OPERATOR
     transport = ASGITransport(app=app)
     c = httpx.AsyncClient(transport=transport, base_url="http://test")
     yield c
@@ -229,8 +232,13 @@ class TestCreateChangeRequest:
                         {
                             "field": "flight_start",
                             "old_value": "2026-04-01",
-                            "new_value": "2026-04-15",
-                        }
+                            "new_value": "2099-04-01",
+                        },
+                        {
+                            "field": "flight_end",
+                            "old_value": "2026-04-30",
+                            "new_value": "2099-04-30",
+                        },
                     ],
                 },
             )
@@ -420,11 +428,11 @@ class TestChangeRequestIdempotency:
 
         assert resp.status_code == 200
         mock_storage.set.assert_any_await(
-            "idempotency:change-request:ORD-TEST001:idem-ttl-1",
+            "idempotency:change-request:ORD-TEST001:operator:idem-ttl-1",
             {
                 "change_request_id": resp.json()["change_request_id"],
                 "payload_hash": mock_storage._store[
-                    "idempotency:change-request:ORD-TEST001:idem-ttl-1"
+                    "idempotency:change-request:ORD-TEST001:operator:idem-ttl-1"
                 ]["payload_hash"],
             },
             ttl=86400,
@@ -697,15 +705,15 @@ class TestChangeRequestFlow:
                         {
                             "field": "flight_start",
                             "old_value": "2026-04-01",
-                            "new_value": "2026-05-01",
+                            "new_value": "2099-05-01",
                         },
                         {
                             "field": "flight_end",
                             "old_value": "2026-04-30",
-                            "new_value": "2026-05-31",
+                            "new_value": "2099-05-31",
                         },
                     ],
-                    "proposed_values": {"flight_start": "2026-05-01", "flight_end": "2026-05-31"},
+                    "proposed_values": {"flight_start": "2099-05-01", "flight_end": "2099-05-31"},
                     "requested_by": "agent:buyer-001",
                     "reason": "Advertiser delayed product launch",
                 },
@@ -732,7 +740,7 @@ class TestChangeRequestFlow:
 
             # 4. Verify order updated
             order = await client.get("/api/v1/orders/ORD-TEST001")
-            assert order.json()["metadata"]["flight_start"] == "2026-05-01"
+            assert order.json()["metadata"]["flight_start"] == "2099-05-01"
 
             # 5. Verify CR in list
             crs = await client.get("/api/v1/change-requests?order_id=ORD-TEST001")
