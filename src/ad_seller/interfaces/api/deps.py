@@ -170,12 +170,14 @@ async def _verified_buyer_context(
     fail-closed:
 
     - ``agent_url`` present: the agent is verified against the registry
-      (through AgentRegistryService / the EP-5.1 clients). The registry
-      ceiling caps the claimed tier; unknown/unverifiable agents get the
-      PUBLIC floor; blocked agents are rejected with 403 before any pricing
-      data leaks. Each verification outcome is persisted as the shared
+      (through AgentRegistryService / the EP-5.1 clients). Blocked agents
+      are rejected with 403 before any pricing data leaks. With an API
+      key, the registry ceiling caps the key's tier; unknown/unverifiable
+      agents get the PUBLIC floor. Without one, nothing proves the caller
+      is the named agent, so the ceiling is PUBLIC whatever the agent's
+      trust status. Each verification outcome is persisted as the shared
       contract library's ``VerifiedTrust`` primitive (TrustVerificationStore,
-      EP-0.2 durable-fallback semantics).
+      EP-0.2 durable-fallback semantics) with the ceiling actually applied.
     - API key, no ``agent_url``: the key's identity is the EP-4.5 verified
       principal (seller-issued credential) — trusted as claimed.
     - Neither: the claim is unverifiable — the effective tier is floored to
@@ -194,6 +196,8 @@ async def _verified_buyer_context(
     if agent_url:
         service = await _get_registry_service()
         agent, tier, verdict = await service.verify_buyer_trust(agent_url)
+        if api_key_record is None and tier is not None:
+            tier = AccessTier.PUBLIC
 
         # What the buyer claims, before any ceiling is applied.
         claimed_context = _build_buyer_context(

@@ -116,6 +116,35 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   - `POST /api/v1/change-requests` accepts `deal_id` instead of `order_id`.
     A `deal_id` and `order_id` that don't match get 422
     `order_deal_mismatch`, and a deal without an order gets 404.
+- Callers without an API key are priced at the public tier (#191). Naming an
+  approved or preferred agent's `agent_url` no longer lifts a keyless caller
+  above public, whatever identity the body claims, and a body-claimed
+  registered seat is public too. For example, an advertiser claim with an
+  approved agent URL is now quoted at the public $35.00 instead of $29.75. A
+  blocked agent still gets 403. Callers with a key are unchanged. This applies to quotes, `/pricing`, quote and template
+  booking, negotiation and migrate; `/discovery` and `/sessions` follow once
+  #154 merges.
+- `POST /api/v1/deals/{deal_id}/migrate` changes (#191):
+  - It is operator-only: no key gets 401, a buyer key 403.
+  - `max_cpm` is only the buyer's cap, never the price. A price above it gets
+    422 `below_floor_price` and nothing is stored.
+  - The agreed price carries over when product, deal type and impressions
+    are unchanged and it clears the product floor. Otherwise the replacement
+    is re-priced at the caller's verified tier (the operator gets the public
+    list price) and is in the seller currency.
+  - The replacement records `migration_pricing` (`basis`: `carried_over` or
+    `repriced`, and `previous_cpm`).
+  - Curated deals stay curated: with new terms they are re-priced as they
+    were created (the product's base price, or the stored base when the deal
+    has no product, plus the curator's current fee) and keep their deal type,
+    curator and targeting. An unknown or inactive curator gets 404 or 403.
+  - With unchanged terms, a deal with no catalog product (a curated deal
+    without one, or a product since removed) carries its price against the
+    global floor.
+  - An invalid deal type or a PG deal without impressions gets 400. New terms
+    on a product no longer in the catalog get 404.
+  - The MCP `migrate_deal` tool follows the same pricing rules at the public
+    tier.
 - Change requests now check commercial terms against the deal itself:
   - A field must match its change type: flight dates only on a
     `flight_dates` change, impressions on `impressions`, price on

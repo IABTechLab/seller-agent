@@ -259,7 +259,9 @@ class TestMigrateDealFlightDates:
             patch("ad_seller.storage.factory.get_storage", AsyncMock(return_value=mock_storage)),
             patch("ad_seller.events.helpers.emit_event", AsyncMock()),
         ):
-            return await deal_service.migrate_deal("DEAL-OLD", _migrate_request(**overrides))
+            return await deal_service.migrate_deal(
+                "DEAL-OLD", _migrate_request(**overrides), _mock_catalog()
+            )
 
     async def test_running_deal_keeps_its_past_start(self, mock_storage):
         result = await self._migrate(

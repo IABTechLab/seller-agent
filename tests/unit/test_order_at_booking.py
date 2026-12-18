@@ -9,7 +9,7 @@ machine allows. A change request can name the deal instead of the order.
 
 import sys
 from datetime import datetime, timedelta
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -29,6 +29,7 @@ from ad_seller.events.bus import InMemoryEventBus  # noqa: E402
 from ad_seller.interfaces.api import deps  # noqa: E402
 from ad_seller.interfaces.api.main import _get_optional_api_key_record, app  # noqa: E402
 from ad_seller.models.api_key import ApiKeyRole  # noqa: E402
+from ad_seller.models.buyer_identity import BuyerIdentity  # noqa: E402
 from ad_seller.services import order_service  # noqa: E402
 from ad_seller.services.order_service import order_terms  # noqa: E402
 from ad_seller.storage.sqlite_backend import SQLiteBackend  # noqa: E402
@@ -49,7 +50,9 @@ async def storage(tmp_path):
 @pytest.fixture
 def client(storage):
     app.dependency_overrides[_get_optional_api_key_record] = lambda: None
-    app.dependency_overrides[deps._require_operator_api_key_record] = lambda: MagicMock()
+    app.dependency_overrides[deps._require_operator_api_key_record] = lambda: SimpleNamespace(
+        role=ApiKeyRole.OPERATOR, identity=BuyerIdentity()
+    )
     with (
         patch("ad_seller.storage.factory.get_storage", return_value=storage),
         patch(
@@ -351,10 +354,11 @@ class TestDealStopsTrading:
         }
         old_id = await _book_quote(client, storage, terms=terms)
         old_order_id = (await storage.get_deal(old_id))["order_id"]
+        booked_price = (await storage.get_deal(old_id))["pricing"]["final_cpm"]
 
         resp = await client.post(
             f"/api/v1/deals/{old_id}/migrate",
-            json={"old_deal_id": old_id, "max_cpm": 31.0, "reason": "better path"},
+            json={"old_deal_id": old_id, "reason": "better path"},
         )
 
         assert resp.status_code == 201, resp.text
@@ -364,7 +368,7 @@ class TestDealStopsTrading:
         new_order = await order_service.get_order(new_order_id, include_terms=True)
         assert new_order["status"] == "approved"
         assert new_order["deal_id"] == new_id
-        assert new_order["terms"]["lines"][0]["rate"] == 31.0
+        assert new_order["terms"]["lines"][0]["rate"] == booked_price
         old_order = await storage.get_order(old_order_id)
         assert old_order["status"] == "cancelled"
         assert new_id in old_order["audit_log"]["transitions"][-1]["reason"]

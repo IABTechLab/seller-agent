@@ -701,12 +701,9 @@ async def create_deal_from_template(
     (EP-3.3) instead of running ProductSetupFlow per request.
     Returns the created deal data dict (includes ``schain``).
     """
-    from ..engines.pricing_rules_engine import PricingRulesEngine
-    from ..models.pricing_tiers import TieredPricingConfig
     from ..models.quotes import DealBookingStatus
     from ..storage.factory import get_storage
 
-    deal_type_map = _quote_deal_type_map()
     deal_type_str = _normalize_deal_type_code(request.deal_type)
     if deal_type_str is None:
         raise HTTPException(
@@ -737,41 +734,10 @@ async def create_deal_from_template(
             },
         )
 
-    # Calculate price. Base price is the operator rate card's override
-    # when one is stored and matches this product's inventory type
-    # (issue #69), else honest catalog pricing: base_cpm falling back to
-    # floor_cpm; unpriced products with no matching rate card entry are
-    # still a 422, never a fabricated price.
-    from . import rate_card_service
-
-    config = TieredPricingConfig(seller_organization_id="default")
-    engine = PricingRulesEngine(config)
-    deal_type_enum = deal_type_map[deal_type_str]
-
-    decision = engine.calculate_price(
-        product_id=request.product_id,
-        base_price=await rate_card_service.resolve_base_cpm(product),
-        buyer_context=buyer_context,
-        deal_type=deal_type_enum,
-        volume=request.impressions or 0,
-        inventory_type=product.inventory_type,
+    final_cpm = await _seller_cpm(
+        product, request.product_id, deal_type_str, request.impressions, buyer_context
     )
-
-    final_cpm = decision.final_price
-
-    # Check max_cpm against floor
-    if request.max_cpm is not None and request.max_cpm < final_cpm:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": "below_floor_price",
-                "message": f"Buyer max CPM {format_price(request.max_cpm, seller_currency())} is below seller minimum {format_price(final_cpm, seller_currency())}.",
-                "seller_minimum_cpm": final_cpm,
-                "buyer_max_cpm": request.max_cpm,
-                "product_id": request.product_id,
-                "deal_type": deal_type_str,
-            },
-        )
+    _check_buyer_max_cpm(request.max_cpm, final_cpm, request.product_id, deal_type_str)
 
     # Auto-book: generate deal directly (skip separate quote step)
     now = datetime.utcnow()
@@ -811,6 +777,116 @@ async def create_deal_from_template(
     await _emit_deal_created(deal_data, source="template")
 
     return deal_data
+
+
+async def _seller_cpm(
+    product: Any,
+    product_id: str,
+    deal_type: str,
+    impressions: Optional[int],
+    buyer_context: Any,
+) -> float:
+    """The seller's CPM for these terms at the buyer's verified tier.
+
+    Base price is the operator rate card's override when one is stored and
+    matches this product's inventory type (issue #69), else honest catalog
+    pricing: base_cpm falling back to floor_cpm; unpriced products with no
+    matching rate card entry are still a 422, never a fabricated price.
+    """
+    from ..engines.pricing_rules_engine import PricingRulesEngine
+    from ..models.pricing_tiers import TieredPricingConfig
+    from . import rate_card_service
+
+    engine = PricingRulesEngine(TieredPricingConfig(seller_organization_id="default"))
+    decision = engine.calculate_price(
+        product_id=product_id,
+        base_price=await rate_card_service.resolve_base_cpm(product),
+        buyer_context=buyer_context,
+        deal_type=_quote_deal_type_map()[deal_type],
+        volume=impressions or 0,
+        inventory_type=product.inventory_type,
+    )
+    return float(decision.final_price)
+
+
+def _check_buyer_max_cpm(
+    max_cpm: Optional[float], seller_cpm: float, product_id: str, deal_type: str
+) -> None:
+    """Reject a buyer whose maximum CPM is below the seller's price (422)."""
+    if max_cpm is not None and max_cpm < seller_cpm:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "below_floor_price",
+                "message": f"Buyer max CPM {format_price(max_cpm, seller_currency())} is below seller minimum {format_price(seller_cpm, seller_currency())}.",
+                "seller_minimum_cpm": seller_cpm,
+                "buyer_max_cpm": max_cpm,
+                "product_id": product_id,
+                "deal_type": deal_type,
+            },
+        )
+
+
+def _curated_migration_price(
+    curator: dict[str, Any],
+    product: Any,
+    stored_base_cpm: Optional[float],
+    impressions: Optional[int],
+) -> dict[str, Any]:
+    """Re-price a curated deal as it was created: base price plus the curator's fee.
+
+    The base is the product's priceable CPM, or the stored base when the
+    deal has no catalog product. The curator must still be registered and
+    active, as at creation.
+    """
+    from .catalog_service import priceable_cpm
+    from .curator_registry import build_curator_registry
+
+    if product is not None:
+        base_cpm = priceable_cpm(product)
+    elif stored_base_cpm is not None:
+        base_cpm = float(stored_base_cpm)
+    else:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "curated_base_price_unknown",
+                "message": "Curated deal has no product and no stored base price to re-price from.",
+            },
+        )
+
+    registry = build_curator_registry()
+    try:
+        registered = registry.get(curator.get("curator_id", ""))
+    except KeyError:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "error": "curator_not_found",
+                "message": f"Curator '{curator.get('curator_id')}' not registered.",
+            },
+        )
+    if not registered.is_active:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "curator_inactive",
+                "message": f"Curator '{registered.name}' is not active.",
+            },
+        )
+
+    curated = registry.create_curated_deal(
+        curator_id=registered.curator_id,
+        deal_id="pending",
+        base_cpm=base_cpm,
+        impressions=impressions or 0,
+    )
+    return {
+        "base_cpm": base_cpm,
+        "curator_fee_cpm": curated.curator_fee_cpm,
+        "total_cpm": curated.total_cpm,
+        "curator": {**curator, "fee": registered.fee.model_dump()},
+    }
 
 
 def _quote_deal_type_map():
@@ -1787,8 +1863,26 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
 # =============================================================================
 
 
-async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
-    """Migrate (replace) an existing deal with a new one, keeping lineage."""
+async def migrate_deal(
+    deal_id: str,
+    request: Any,
+    catalog: dict[str, Any],
+    buyer_context: Any = None,
+) -> dict[str, Any]:
+    """Migrate (replace) an existing deal with a new one, keeping lineage.
+
+    The replacement keeps the agreed price when its product, deal type and
+    impression goal are unchanged and that price still clears the product
+    floor (the global floor when the deal has no catalog product).
+    Otherwise it is priced by the pricing engine for the new terms at the
+    buyer's verified tier (PUBLIC when ``buyer_context`` is None), as a
+    template booking is; a curated deal is re-priced as it was created,
+    the product's base price plus the curator's fee, and stays curated.
+    ``max_cpm`` is only the buyer's cap: a price above it is a 422
+    ``below_floor_price`` and nothing is stored.
+    """
+    from ..models.buyer_identity import BuyerContext, BuyerIdentity
+    from ..models.pricing_tiers import TieredPricingConfig
     from ..storage.factory import get_storage
 
     storage = await get_storage()
@@ -1831,18 +1925,98 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
 
     old_product = old_deal.get("product") if isinstance(old_deal.get("product"), dict) else {}
 
+    old_product_id = old_deal.get("product_id") or old_product.get("product_id")
+    old_impressions = old_deal.get("impressions") or old_terms.get("impressions")
+    old_type = str(old_deal.get("deal_type") or "PD")
+    product_id: str = request.product_id or old_product_id or ""
+    impressions = request.impressions or old_impressions
+    deal_type = _normalize_deal_type_code(str(request.deal_type or old_type))
+    if request.deal_type and deal_type is None:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "invalid_deal_type",
+                "message": f"Deal type must be one of: PG, PD, PA. Got: {request.deal_type}",
+            },
+        )
+
+    product = catalog["products"].get(product_id) if product_id else None
+    product_not_found = HTTPException(
+        status_code=404,
+        detail={
+            "error": "product_not_found",
+            "message": f"Product '{product_id}' not found in catalog.",
+        },
+    )
+    if request.product_id and product is None:
+        raise product_not_found
+    if deal_type == "PG" and not impressions:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "pg_requires_impressions",
+                "message": "Programmatic Guaranteed deals require an impressions count.",
+            },
+        )
+
+    old_cpm = _stored_deal_cpm(old_deal)
+    floor = max(
+        float(product.floor_cpm or 0) if product else 0.0,
+        TieredPricingConfig(seller_organization_id="default").global_floor_cpm,
+    )
+    same_terms = (
+        product_id == (old_product_id or "")
+        and impressions == old_impressions
+        and (request.deal_type is None or deal_type == _normalize_deal_type_code(old_type))
+    )
+    curator = old_deal.get("curator") if isinstance(old_deal.get("curator"), dict) else None
+    curated_fields: dict[str, Any] = {}
+    if same_terms and old_cpm is not None and old_cpm >= floor:
+        price, basis = float(old_cpm), "carried_over"
+        if curator:
+            curated_fields = {
+                "base_cpm": old_deal.get("base_cpm"),
+                "curator_fee_cpm": old_deal.get("curator_fee_cpm"),
+                "total_cpm": price,
+                "curator": curator,
+            }
+    elif curator:
+        if product_id and product is None:
+            raise product_not_found
+        curated_fields = _curated_migration_price(
+            curator, product, old_deal.get("base_cpm"), impressions
+        )
+        price, basis = curated_fields["total_cpm"], "repriced"
+    else:
+        if product is None:
+            raise product_not_found
+        if deal_type is None:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "error": "invalid_deal_type",
+                    "message": f"Deal type must be one of: PG, PD, PA. Got: {old_type}",
+                },
+            )
+        context = buyer_context or BuyerContext(identity=BuyerIdentity(), is_authenticated=False)
+        price = await _seller_cpm(product, product_id, deal_type, impressions, context)
+        basis = "repriced"
+    if curator:
+        curated_fields["curator_targeting"] = old_deal.get("curator_targeting")
+    _check_buyer_max_cpm(request.max_cpm, price, product_id, deal_type or old_type)
+
     new_deal = {
         "deal_id": new_deal_id,
-        "deal_type": request.deal_type or old_deal.get("deal_type", "PD"),
+        "deal_type": deal_type or old_type,
         "status": "confirmed",
-        "product_id": request.product_id
-        or old_deal.get("product_id")
-        or old_product.get("product_id"),
-        "actual_price_cpm": request.max_cpm or _stored_deal_cpm(old_deal),
-        "currency": seller_currency() if request.max_cpm else _stored_deal_currency(old_deal),
-        "impressions": request.impressions
-        or old_deal.get("impressions")
-        or old_terms.get("impressions"),
+        "product_id": product_id,
+        "actual_price_cpm": price,
+        "migration_pricing": {"basis": basis, "previous_cpm": old_cpm},
+        **curated_fields,
+        "currency": _stored_deal_currency(old_deal)
+        if basis == "carried_over"
+        else seller_currency(),
+        "impressions": impressions,
         "flight_start": flight_start,
         "flight_end": flight_end,
         "buyer_seat_ids": request.buyer_seat_ids or old_deal.get("buyer_seat_ids", []),
