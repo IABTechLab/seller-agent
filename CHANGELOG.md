@@ -187,6 +187,12 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   **Custom storage backends** must now implement `set_if_absent` as well as
   `compare_and_set`, or booking fails. `StorageBackend.update_atomically`
   is new and keeps concurrent appends to the trust-verification index.
+- Index Exchange SSP connector now gets its own bearer token for a
+  programmatic service account (`INDEX_EXCHANGE_SERVICE_ACCOUNT_ID` /
+  `INDEX_EXCHANGE_SERVICE_ACCOUNT_SECRET`) and refreshes it, replacing the
+  static `INDEX_EXCHANGE_API_KEY` that expired and needed a manual restart
+  (#119). Built on a reusable `RefreshingTokenProvider` for REST SSP clients;
+  authentication failures return 502 `ssp_authentication_failed`.
 
 - Index Exchange SSP connector rewritten against the real `/v3/deals` API
   (create, get, list, update, clone, troubleshoot, seat-ID to DSP

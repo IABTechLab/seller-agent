@@ -9,7 +9,7 @@ from functools import lru_cache
 from typing import Optional
 
 from dotenv import find_dotenv
-from pydantic import AliasChoices, Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -210,9 +210,11 @@ class Settings(BaseSettings):
     magnite_api_key: Optional[str] = None
     # Index Exchange SSP (REST API)
     index_exchange_api_url: Optional[str] = None
-    # Keycloak JWT bearer token — not a static API key. Tokens expire and must
-    # be refreshed via the client-credentials grant (not yet automated here).
-    index_exchange_api_key: Optional[str] = None
+    # Index Exchange programmatic service account; the client gets and refreshes its own token.
+    index_exchange_service_account_id: Optional[str] = None
+    index_exchange_service_account_secret: Optional[SecretStr] = None
+    # No longer used: read only so a leftover static token gets a startup warning.
+    index_exchange_api_key: Optional[SecretStr] = None
 
     # Deal Sync Connectors (external deal-sync services, peer of SSP connectors)
     # Comma-separated list of provider names to enable

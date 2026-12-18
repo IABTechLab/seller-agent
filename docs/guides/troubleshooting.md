@@ -110,18 +110,35 @@ The deal was created in the seller agent but not yet pushed to PubMatic.
 
 ### Index Exchange API Errors
 
-**Error: `Index Exchange: 401 Unauthorized`**
+The connector gets a bearer token for the service account in
+`INDEX_EXCHANGE_SERVICE_ACCOUNT_ID` / `INDEX_EXCHANGE_SERVICE_ACCOUNT_SECRET` and
+refreshes it on its own; there is no token to re-issue by hand.
+Authentication failures return HTTP 502 with `"error": "ssp_authentication_failed"`.
 
-`INDEX_EXCHANGE_API_KEY` must be a valid Keycloak JWT bearer token, not a
-static API key — it expires and must be refreshed via the client-credentials
-grant. This is not automated yet; re-issue a fresh token in your `.env`.
+**Error: `Index Exchange token request was rejected (401)`**
+
+The service account ID or secret is wrong, or the account isn't in Index
+Exchange's programmatic group (ask your Index Exchange representative). After a
+rejection the connector makes no further attempts (so it can't lock the account
+through repeated failures) until the settings are fixed and the service is
+restarted.
+
+**Error: `Index Exchange token request failed with HTTP 5xx` / `token request could not be sent`**
+
+The Index Exchange authentication API was unreachable or errored. The connector
+retries with a backoff of up to 60 seconds, covering both token refresh and token
+requests, and errors during the wait end with `next Index Exchange token renewal
+attempt in Ns`. No action is needed unless it persists.
+
+**Warning at startup: `INDEX_EXCHANGE_SERVICE_ACCOUNT_ID / INDEX_EXCHANGE_SERVICE_ACCOUNT_SECRET not set`**
+
+Index Exchange is skipped until both are set. `INDEX_EXCHANGE_API_KEY` is no
+longer used.
 
 **Error: `Index Exchange: 403 Forbidden`**
 
-Your token doesn't have permission for that operation.
-
-1. Verify `INDEX_EXCHANGE_API_KEY` in your `.env` is current (not expired).
-2. Contact your Index Exchange account manager to confirm the token has deal management scope.
+The service account doesn't have permission for that operation. Contact your
+Index Exchange representative to confirm it has deal management access.
 
 **Error: `ValueError: external_deal_id is required` / `account_id is required` / `dsp_id is required`**
 
