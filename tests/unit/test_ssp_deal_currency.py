@@ -436,6 +436,93 @@ class TestActivationFlowCurrency:
         assert (sent.cpm, sent.currency) == (13.5, deal_currency)
 
 
+def _ad_server():
+    server = MagicMock()
+    server.__aenter__ = AsyncMock(return_value=server)
+    server.__aexit__ = AsyncMock(return_value=None)
+    server.ad_server_type = SimpleNamespace(value="google_ad_manager")
+    server.create_deal = AsyncMock(return_value=SimpleNamespace(id="AS-1"))
+    server.create_order = AsyncMock(return_value=SimpleNamespace(id="ORD-1"))
+    server.create_line_item = AsyncMock(return_value=SimpleNamespace(id="LI-1"))
+    return server
+
+
+def _ad_server_flow(**state):
+    defaults = {
+        "status": None,
+        "deal_id": "D-FLOW",
+        "proposal_id": "p-1",
+        "deals": {},
+        "counter_proposals": {},
+        "execution_orders": {},
+        "execution_order_id": "EO-1",
+        "warnings": [],
+        "errors": [],
+    }
+    return SimpleNamespace(state=SimpleNamespace(**{**defaults, **state}))
+
+
+async def _run_flow_step(module, step, flow, server):
+    with patch.object(module, "get_ad_server_client", return_value=server):
+        method = getattr(module.ExecutionActivationFlow, step)
+        await getattr(method, "__wrapped__", method)(flow)
+
+
+class TestAdServerSyncCurrency:
+    @pytest.mark.parametrize(
+        ("deal_type", "deal_currency", "seller"),
+        [
+            (DealType.PREFERRED_DEAL, "GBP", "USD"),
+            (DealType.PROGRAMMATIC_GUARANTEED, "USD", "GBP"),
+        ],
+    )
+    async def test_deal_is_created_in_its_own_currency(
+        self, monkeypatch, activation_flow_module, deal_type, deal_currency, seller
+    ):
+        _seller(monkeypatch, seller)
+        deal = DealOutput(
+            deal_id="D-FLOW",
+            deal_type=deal_type,
+            proposal_id="p-1",
+            product_id="prod-1",
+            price=13.5,
+            pricing_model=PricingModel.CPM,
+            currency=deal_currency,
+            buyer_organization_id="agency-1",
+            seller_organization_id="seller-1",
+            flight_start="2026-04-01",
+            flight_end="2026-04-30",
+            activation_type="agentic",
+        )
+        flow = _ad_server_flow(execution_type="deal_id", deals={"D-FLOW": deal})
+        server = _ad_server()
+
+        await _run_flow_step(activation_flow_module, "sync_deal_id_to_ad_server", flow, server)
+        get_settings.cache_clear()
+
+        assert flow.state.errors == []
+        assert server.create_deal.call_args.kwargs["currency"] == deal_currency
+        assert flow.state.sync_status == "synced"
+
+    @pytest.mark.parametrize(
+        ("proposal", "expected"),
+        [({"price": 13.5}, "GBP"), ({"price": 13.5, "currency": "EUR"}, "EUR")],
+    )
+    async def test_io_line_item_uses_proposal_or_seller_currency(
+        self, monkeypatch, activation_flow_module, proposal, expected
+    ):
+        _seller(monkeypatch, "GBP")
+        flow = _ad_server_flow(execution_type="io_order", counter_proposals={"p-1": proposal})
+        server = _ad_server()
+
+        await _run_flow_step(activation_flow_module, "sync_io_order_to_ad_server", flow, server)
+        get_settings.cache_clear()
+
+        assert flow.state.errors == []
+        assert server.create_line_item.call_args.kwargs["currency"] == expected
+        assert server.create_line_item.call_args.kwargs["cost_micros"] == 13_500_000
+
+
 # =============================================================================
 # Generic export and crew-tool log
 # =============================================================================
