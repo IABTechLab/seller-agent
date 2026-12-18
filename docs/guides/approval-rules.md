@@ -141,7 +141,7 @@ Valid `decision` values:
 
 | Decision | Effect |
 |----------|--------|
-| `"approve"` | Accept the crew's recommendation as-is |
+| `"approve"` | Accept the crew's recommendation as-is: an `accept` recommendation accepts the proposal; a `counter` recommendation sends the counter terms and the proposal stays `counter_pending` until the buyer accepts the counter in negotiation |
 | `"reject"` | Reject the proposal outright |
 | `"counter"` | Modify terms before finalizing (use `modifications` field) |
 
