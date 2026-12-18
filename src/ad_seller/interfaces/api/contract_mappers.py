@@ -42,6 +42,7 @@ from iab_agentic_primitives.primitives import (
     QuotePricing,
     QuoteStatus,
     QuoteTerms,
+    SupplyChain,
 )
 from iab_agentic_primitives.protocol import (
     DealBookingRequest,
@@ -53,7 +54,10 @@ from iab_agentic_primitives.protocol import (
 )
 from iab_agentic_primitives.protocol.errors import ErrorCode, ErrorDetail
 
-from ...services.deals_api import with_derived_auction_type
+from ...services.deals_api import (
+    deal_type_code,
+    stored_deal_openrtb_params,
+)
 
 # ---------------------------------------------------------------------------
 # Scalar helpers
@@ -377,6 +381,8 @@ def internal_deal_status_to_wire(status: Any) -> DealStatus:
 
 def internal_deal_to_shared_deal(data: dict[str, Any]) -> Deal:
     """Build the shared :class:`Deal` primitive from the internal deal dict."""
+    from ...models.supply_chain import published_schain
+
     # Template bookings store flat fields. Preserve nested quote-booked
     # sections when present, including deliberately empty sections.
     product = data.get("product")
@@ -394,7 +400,9 @@ def internal_deal_to_shared_deal(data: dict[str, Any]) -> Deal:
             "impressions": data.get("impressions"),
             "flight_start": data.get("flight_start"),
             "flight_end": data.get("flight_end"),
+            "guaranteed": data.get("guaranteed", deal_type_code(data["deal_type"]) == "PG"),
         }
+    schain = published_schain(data.get("schain"))
     return Deal(
         deal_id=data["deal_id"],
         deal_type=DealType(data["deal_type"]),
@@ -411,9 +419,8 @@ def internal_deal_to_shared_deal(data: dict[str, Any]) -> Deal:
         seller_id=data.get("seller_id"),
         expires_at=_parse_dt(data.get("expires_at")),
         activation_instructions=data.get("activation_instructions", {}) or {},
-        openrtb_params=_openrtb_to_shared(
-            with_derived_auction_type(data.get("openrtb_params"), data["deal_type"])
-        ),
+        openrtb_params=_openrtb_to_shared(stored_deal_openrtb_params(data)),
+        supply_chain=SupplyChain(**schain) if schain else None,
         created_at=_parse_dt(data.get("created_at")) or datetime.now(),
     )
 
@@ -516,10 +523,6 @@ def terminal_round_response(
 # Catalog surface
 # ---------------------------------------------------------------------------
 
-#: Registry-issued id of this seller org. The internal ProductDefinition
-#: does not carry it (seller-local), so it is supplied at the boundary.
-SELLER_ORGANIZATION_ID = "seller-premium-pub-001"
-
 #: Internal long-form DealType values -> canonical short wire values.
 _DEAL_TYPE_WIRE = {
     "programmaticguaranteed": "PG",
@@ -553,6 +556,8 @@ def internal_product_to_shared(product: Any) -> Product:
     made every adFormat-filtered client-side search return zero products.
     ``ext.inventory_type`` is kept as-is for existing consumers.
     """
+    from ...config import get_settings, seller_id_or_default
+
     currency = getattr(product, "currency", "USD") or "USD"
 
     inventory_type = getattr(product, "inventory_type", None)
@@ -580,7 +585,7 @@ def internal_product_to_shared(product: Any) -> Product:
 
     return Product(
         product_id=product.product_id,
-        seller_organization_id=SELLER_ORGANIZATION_ID,
+        seller_organization_id=seller_id_or_default(get_settings()),
         name=product.name,
         description=getattr(product, "description", None),
         base_price=float_to_money(getattr(product, "base_cpm", None), currency),
