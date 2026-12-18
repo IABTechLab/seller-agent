@@ -122,6 +122,8 @@ class NegotiationHistory(BaseModel):
     quote_id: Optional[str] = None
     product_id: str
     buyer_tier: AccessTier
+    # Verified agency, advertiser and seat. Never derived from proposal text.
+    negotiation_owner: Optional[str] = None
     strategy: NegotiationStrategy
     limits: NegotiationLimits
     base_price: float  # Seller's starting price (tier-adjusted)
