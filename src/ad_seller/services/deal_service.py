@@ -567,8 +567,8 @@ async def get_deal_performance(deal_id: str) -> dict[str, Any]:
     If GAM is configured and the deal has a linked ``gam_order_id`` (set when
     the deal is trafficked into GAM), returns real delivery data from the ad
     server via ``GAMSoapClient.get_delivery_report`` (main PR #12 wiring,
-    re-grounded in the service layer). Otherwise returns
-    placeholder stats.
+    re-grounded in the service layer), or raises 502 when the ad server can't
+    report. Otherwise returns placeholder stats.
     """
     from ..config import get_settings
     from ..storage.factory import get_storage
@@ -600,6 +600,14 @@ async def get_deal_performance(deal_id: str) -> dict[str, Any]:
             client.connect()
             report = client.get_delivery_report([str(gam_order_id)], days=30)
             client.disconnect()
+
+            # The client reports GAM failures inside the report, beside zero totals.
+            errors = [r["error"] for r in report.get("report_rows", []) if r.get("error")]
+            errors += [
+                o["line_items_error"] for o in report.get("orders", []) if o.get("line_items_error")
+            ]
+            if errors:
+                raise RuntimeError("; ".join(errors))
 
             summary = report.get("summary", {})
             impressions_served = summary.get("impressions", 0)
@@ -635,13 +643,18 @@ async def get_deal_performance(deal_id: str) -> dict[str, Any]:
                 "delivery_pacing": pacing,
                 "last_updated": now,
             }
-        except Exception:
+        except Exception as exc:
             logger.exception(
-                "GAM delivery report failed for deal %s (order %s) — "
-                "falling back to placeholder stats",
-                deal_id,
-                gam_order_id,
+                "GAM delivery report failed for deal %s (order %s)", deal_id, gam_order_id
             )
+            # Zeros would read as "not delivering" for a deal that may be.
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "error": "delivery_report_unavailable",
+                    "message": f"The ad server could not report delivery for deal '{deal_id}'.",
+                },
+            ) from exc
 
     # Fallback: placeholder stats (GAM not configured or order not yet trafficked)
     return {

@@ -24,7 +24,7 @@ GAM_ENABLED=true
 GAM_NETWORK_CODE=12345678
 GAM_JSON_KEY_PATH=/etc/secrets/gam-service-account.json
 GAM_APPLICATION_NAME=AdSellerSystem   # optional, identifies your app in GAM logs
-GAM_API_VERSION=v202505               # optional, defaults to v202505
+GAM_API_VERSION=v202608               # optional, defaults to v202608
 ```
 
 See [Configuration Reference](configuration.md) for the full environment variable list.
@@ -59,7 +59,7 @@ sequenceDiagram
     alt gam_order_id present
         S->>G: run_delivery_report([gam_order_id])
         G-->>S: delivery rows
-        S-->>P: Real impressions, fill_rate, avg_cpm
+        S-->>P: Real impressions, fill_rate, avg_cpm (502 if GAM fails)
     else gam_order_id absent or GAM not configured
         S-->>P: Placeholder stats (impressions_served: 0)
     end
@@ -160,7 +160,11 @@ delivery stats for a booked deal without direct GAM access.
 
 When a deal has been trafficked into GAM and its `gam_order_id` is recorded, the
 seller queries GAM and returns real data. Otherwise it returns placeholder stats
-so the endpoint always responds, even before trafficking.
+so the endpoint responds even before trafficking.
+
+If the deal is linked but GAM can't report on it, the endpoint returns `502` with
+`delivery_report_unavailable`. It doesn't return zeros, which would look like a
+deal that isn't delivering.
 
 **Example — real data (deal linked to GAM order)**
 

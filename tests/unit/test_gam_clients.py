@@ -10,6 +10,7 @@ import pytest
 
 from ad_seller.clients.gam_rest_client import GAMRestClient
 from ad_seller.clients.gam_soap_client import GAMSoapClient
+from ad_seller.config import get_settings
 from ad_seller.models.gam import (
     GAMAudienceSegmentStatus,
     GAMAudienceSegmentType,
@@ -264,7 +265,22 @@ class TestGAMClientIntegration:
         )
         assert client.network_code == "12345678"
         assert client.credentials_path == "/path/to/creds.json"
-        assert client.api_version == "v202505"
+        assert client.api_version == "v202608"
+
+    @pytest.mark.parametrize("version", ["v202602", "v202605", "v202608"])
+    def test_soap_client_uses_a_supported_version(self, version, monkeypatch, caplog):
+        monkeypatch.setattr(get_settings(), "gam_api_version", version)
+        client = GAMSoapClient(network_code="1", credentials_path="/x.json")
+        assert client.api_version == version
+        assert "GAM_API_VERSION" not in caplog.text
+
+    @pytest.mark.parametrize("version", ["v202411", "v202505", "v202508", "nonsense"])
+    def test_soap_client_replaces_a_retired_version_and_says_so(self, version, monkeypatch, caplog):
+        """Copies of the old .env.example and docs set versions Google has shut off."""
+        monkeypatch.setattr(get_settings(), "gam_api_version", version)
+        client = GAMSoapClient(network_code="1", credentials_path="/x.json")
+        assert client.api_version == "v202608"
+        assert f"GAM_API_VERSION={version} is not a supported" in caplog.text
         assert client._client is None  # Not connected yet
 
     def test_rest_client_requires_connection(self):

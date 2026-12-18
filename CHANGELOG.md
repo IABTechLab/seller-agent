@@ -278,6 +278,15 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   0 or less, a floor above the base price) or no matching products are
   rejected and nothing is stored. REST and MCP now share
   `catalog_service.resolve_product_ids`.
+- **Google Ad Manager calls work again with the default settings.**
+  `GAM_API_VERSION` defaulted to `v202505`, which Google has shut off, so
+  orders, line items, audience segments and delivery reports failed. The
+  default is now `v202608`, and `v202605` and `v202608` are accepted. A
+  version that is no longer supported is replaced by the default with a
+  logged warning, so an old `.env` needs no change.
+- **`GET /api/v1/deals/{deal_id}/performance` no longer reports a GAM failure
+  as zero delivery.** For a deal linked to a GAM order it now returns `502`
+  with `delivery_report_unavailable`.
 - **MCP `set_approval_gates` takes effect without a restart.** It only
   wrote `.env`, so the cached settings kept the old gates. It now updates
   the running settings first and then saves `.env` best-effort; the reply
