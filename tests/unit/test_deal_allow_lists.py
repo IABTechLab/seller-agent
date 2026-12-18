@@ -257,17 +257,28 @@ async def test_ssp_distribution_keeps_a_booked_deals_seats(storage):
 async def test_migration_carries_the_allow_lists_to_the_replacement(storage):
     from ad_seller.interfaces.api.schemas import DealMigrationRequest
     from ad_seller.services import deal_service
+    from ad_seller.services.deals_api import stored_deal_openrtb_params
 
     deal_id = await _book_restricted(storage)
     with patch("ad_seller.storage.factory.get_storage", return_value=storage):
         migrated = await deal_service.migrate_deal(
-            deal_id, DealMigrationRequest(old_deal_id=deal_id, reason="supply path")
+            deal_id,
+            DealMigrationRequest(old_deal_id=deal_id, reason="supply path"),
+            {"products": {}},
         )
     new_id = migrated["new_deal_id"]
 
     replacement = storage._store[f"deal:{new_id}"]
+    assert replacement["migration_pricing"]["basis"] == "carried_over"
     assert replacement["buyer_seat_ids"] == ["seat-1", "seat-2"]
     assert replacement["advertiser_domains"] == ["example-brand.test"]
+    assert replacement["openrtb_params"]["wseat"] == ["seat-1", "seat-2"]
+    assert replacement["openrtb_params"]["wadomain"] == ["example-brand.test"]
+
+    flat = {k: v for k, v in replacement.items() if k != "openrtb_params"}
+    read_back = stored_deal_openrtb_params(flat)
+    assert read_back["wseat"] == ["seat-1", "seat-2"]
+    assert read_back["wadomain"] == ["example-brand.test"]
 
     deal = await _push(storage, new_id)
     assert deal.openrtb_params["wseat"] == ["seat-1", "seat-2"]

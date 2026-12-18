@@ -154,8 +154,8 @@ def stored_deal_openrtb_params(deal: dict[str, Any]) -> Optional[dict[str, Any]]
     """A stored deal's OpenRTB parameters, derived for flat records stored without them.
 
     Template and migrated deals booked before their parameters were stored
-    get them from their deal type, price and seats at read time; storage is
-    not rewritten. Deals with an unknown deal type or no price get none.
+    get them from their deal type, price, seats and advertiser domains at
+    read time; storage is not rewritten. Deals with an unknown deal type or no price get none.
     """
     params = deal.get("openrtb_params")
     if params:
@@ -169,6 +169,7 @@ def stored_deal_openrtb_params(deal: dict[str, Any]) -> Optional[dict[str, Any]]
         price,
         currency=deal.get("currency") or "USD",
         seat_ids=deal.get("buyer_seat_ids") or None,
+        advertiser_domains=deal.get("advertiser_domains") or None,
         guaranteed_impressions=deal.get("impressions"),
     )
 

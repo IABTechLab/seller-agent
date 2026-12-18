@@ -1141,6 +1141,7 @@ def _template_deal_openrtb(
             price,
             currency=deal_data["currency"],
             seat_ids=deal_data.get("buyer_seat_ids") or None,
+            advertiser_domains=deal_data.get("advertiser_domains") or None,
             guaranteed_impressions=deal_data.get("impressions"),
         ),
     }

@@ -191,9 +191,9 @@ Carrying `ext` there needs an `ext` field on the shared `OpenRTBParams`.
 
 Deals booked from a template, and deals replaced by migration, store their
 OpenRTB parameters and a `guaranteed` flag like quote-booked deals; a migrated
-deal's parameters follow its new type, price, impressions and seats. Template
-or migrated deals stored before that get parameters and `terms.guaranteed`
-derived from their deal type and price on `GET /api/v1/deals/{deal_id}` and in
+deal's parameters follow its new type, price, impressions, seats and
+advertiser domains. Template or migrated deals stored before that get
+parameters and `terms.guaranteed` derived from their deal type and price on `GET /api/v1/deals/{deal_id}` and in
 the generic export; the stored record is not rewritten.
 
 ## Orders
