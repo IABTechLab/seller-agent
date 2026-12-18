@@ -22,6 +22,9 @@ from typing import Any, Optional
 from fastapi import HTTPException
 
 from ..models.currency import format_price, seller_currency
+from ..models.supply_chain import published_schain
+from . import order_service
+from .flight_dates import require_flight_dates
 
 logger = logging.getLogger(__name__)
 
@@ -271,6 +274,56 @@ async def _claim_quote(
     return bool(await storage.compare_and_set(f"quote:{quote_id}", as_read, claimed))
 
 
+async def _release_quote_claim(
+    storage: Any,
+    quote_id: str,
+    claimed: dict[str, Any],
+    as_read: dict[str, Any],
+    deal_id: str,
+) -> None:
+    """Return a quote claimed for a failed booking to the state it was read in.
+
+    Never raises, so the booking's own error is what the caller sees. A quote
+    that could not be restored is logged with the state found in storage, so
+    an operator can repair a quote left booked for a deal that does not exist.
+    """
+    try:
+        if await _claim_quote(storage, quote_id, claimed, as_read):
+            return
+        current = await storage.get_quote(quote_id)
+        logger.warning(
+            "Quote %s could not be restored after booking deal %s failed; "
+            "stored status=%s deal_id=%s",
+            quote_id,
+            deal_id,
+            current.get("status") if current else "missing",
+            current.get("deal_id") if current else None,
+        )
+    except Exception as undo_error:
+        logger.warning(
+            "Could not undo the claim on quote %s for deal %s (%s)",
+            quote_id,
+            deal_id,
+            type(undo_error).__name__,
+        )
+
+
+async def _remove_order_of_failed_booking(storage: Any, deal_data: dict[str, Any]) -> None:
+    """Delete the order opened for a booking that failed. Never raises; a failure is logged."""
+    order_id = deal_data.get("order_id")
+    if not order_id:
+        return
+    try:
+        await storage.delete_order(order_id)
+    except Exception as undo_error:
+        logger.warning(
+            "Could not remove order %s after booking deal %s failed (%s)",
+            order_id,
+            deal_data.get("deal_id"),
+            type(undo_error).__name__,
+        )
+
+
 async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, Any]:
     """Book a deal from a previously issued quote (``DealBookingRequestModel``).
 
@@ -387,6 +440,7 @@ async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, A
     deal_expires = now + timedelta(days=30)
 
     from ..models.quotes import QuotePricing, QuoteProductInfo, QuoteTerms
+    from .deals_api import build_openrtb_deal_params
 
     pricing = QuotePricing(**quote["pricing"])
     deal = DealBookingResponse(
@@ -404,17 +458,18 @@ async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, A
             "dv360": f"In DV360, add deal {deal_id} under Inventory > My Inventory > Deals",
             "xandr": f"In Xandr, navigate to Deals and enter Deal ID: {deal_id}",
         },
-        openrtb_params={
-            "id": deal_id,
-            "bidfloor": quote["pricing"]["final_cpm"],
-            "bidfloorcur": pricing.currency,
-            "at": 3 if quote["deal_type"] == "PA" else 1,
-            "wseat": [],
-        },
+        openrtb_params=build_openrtb_deal_params(
+            deal_id,
+            quote["deal_type"],
+            quote["pricing"]["final_cpm"],
+            currency=pricing.currency,
+            guaranteed_impressions=(quote.get("terms") or {}).get("impressions"),
+        ),
         created_at=now.isoformat() + "Z",
     )
 
     deal_data = deal.model_dump(mode="json")
+    deal_data["schain"] = _build_seller_schain()
     if buyer_id:
         deal_data["buyer_id"] = buyer_id
 
@@ -445,22 +500,25 @@ async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, A
         current = await storage.get_quote(request.quote_id)
         raise _quote_already_booked((current or {}).get("status"))
     try:
+        await order_service.open_order_for_deal(
+            storage, deal_data, reason=f"Booked from quote {request.quote_id}"
+        )
         await storage.set_quote(request.quote_id, quote, ttl=86400)
         # Store the deal in deal storage (coexists with proposal-based deals).
         # The snapshot fields land on the persisted record so
         # `honor_audience_plan_snapshot()` can read them at fulfillment time.
         await storage.set_deal(deal_id, deal_data)
     except BaseException:
+        await _release_quote_claim(storage, request.quote_id, quote, as_read, deal_id)
         try:
-            await _claim_quote(storage, request.quote_id, quote, as_read)
             await storage.delete(f"deal:{deal_id}")
         except Exception as undo_error:
             logger.warning(
-                "Could not undo the claim on quote %s for deal %s (%s)",
-                request.quote_id,
+                "Could not remove deal %s after its booking failed (%s)",
                 deal_id,
                 type(undo_error).__name__,
             )
+        await _remove_order_of_failed_booking(storage, deal_data)
         raise
     await _emit_deal_created(deal_data, source="quote")
 
@@ -494,6 +552,9 @@ async def get_deal(deal_id: str) -> dict[str, Any]:
         if datetime.utcnow() > expires:
             deal["status"] = "expired"
             await storage.set_deal(deal_id, deal)
+            await order_service.close_order_for_deal(
+                storage, deal_id, reason="Deal expired before it was activated"
+            )
 
     return deal
 
@@ -682,8 +743,7 @@ async def create_deal_from_template(
     now = datetime.utcnow()
     deal_id = f"DEMO-{uuid.uuid4().hex[:12].upper()}"
 
-    flight_start = request.flight_start or now.strftime("%Y-%m-%d")
-    flight_end = request.flight_end or (now + timedelta(days=30)).strftime("%Y-%m-%d")
+    flight_start, flight_end = require_flight_dates(request.flight_start, request.flight_end)
 
     deal_data = {
         "deal_id": deal_id,
@@ -706,11 +766,13 @@ async def create_deal_from_template(
             "xandr": f"In Xandr, navigate to Deals and enter Deal ID: {deal_id}",
         },
     }
+    deal_data.update(_template_deal_openrtb(deal_id, deal_type_str, final_cpm, deal_data))
 
     # Build schain for the deal response
     deal_data["schain"] = _build_seller_schain()
 
     storage = await get_storage()
+    await order_service.open_order_for_deal(storage, deal_data, reason="Booked from template")
     await storage.set_deal(deal_id, deal_data)
     await _emit_deal_created(deal_data, source="template")
 
@@ -858,34 +920,38 @@ def _normalize_deal_type_code(raw: str) -> Optional[str]:
     return _DEAL_TYPE_ALIASES.get(raw.upper())
 
 
-def _build_seller_schain() -> dict[str, Any]:
-    """Build the seller-side schain object (sellers.json-backed or default)."""
-    from ..config import get_settings, seller_id_or_default
-    from ..models.supply_chain import build_schain_from_sellers_json, load_sellers_json
+def _template_deal_openrtb(
+    deal_id: str, deal_type: str, price: float, deal_data: dict[str, Any]
+) -> dict[str, Any]:
+    """``guaranteed`` and OpenRTB deal parameters for a template-booked or migrated deal."""
+    from .deals_api import build_openrtb_deal_params
 
-    _settings = get_settings()
-    _sellers_json_path = getattr(_settings, "sellers_json_path", None)
-    _sellers_json = load_sellers_json(_sellers_json_path) if _sellers_json_path else None
-    if _sellers_json:
-        _seller_id = seller_id_or_default(_settings)
-        schain_obj = build_schain_from_sellers_json(_sellers_json, _seller_id)
-        return schain_obj.model_dump()
-
-    _seller_domain = getattr(_settings, "seller_domain", "demo-publisher.example.com")
-    _seller_org_name = getattr(_settings, "seller_organization_name", "Demo Publisher")
     return {
-        "ver": "1.0",
-        "complete": 1,
-        "nodes": [
-            {
-                "asi": _seller_domain,
-                "sid": "default",
-                "hp": 1,
-                "name": _seller_org_name,
-                "domain": _seller_domain,
-            }
-        ],
+        "guaranteed": deal_type == "PG",
+        "openrtb_params": build_openrtb_deal_params(
+            deal_id,
+            deal_type,
+            price,
+            currency=deal_data["currency"],
+            seat_ids=deal_data.get("buyer_seat_ids") or None,
+            guaranteed_impressions=deal_data.get("impressions"),
+        ),
     }
+
+
+def _generic_export_record(deal: dict[str, Any]) -> dict[str, Any]:
+    record = {**deal, "currency": _stored_deal_currency(deal)}
+    if "schain" in record:
+        record["schain"] = published_schain(record["schain"])
+    return record
+
+
+def _build_seller_schain(extra_nodes: Optional[list[Any]] = None) -> Optional[dict[str, Any]]:
+    """This seller's schain, or ``None`` when its identity isn't configured."""
+    from ..config import get_settings
+    from ..models.supply_chain import build_seller_schain
+
+    return build_seller_schain(get_settings(), extra_nodes)
 
 
 # =============================================================================
@@ -979,10 +1045,14 @@ async def bulk_deal_operations(
                     )
                     continue
                 try:
+                    await order_service.open_order_for_deal(
+                        storage, deal_data, reason=f"Bulk booking from quote {op.quote_id}"
+                    )
                     await storage.set_quote(op.quote_id, quote)
                     await storage.set_deal(deal_id, deal_data)
                 except Exception:
-                    await _claim_quote(storage, op.quote_id, quote, as_read)
+                    await _release_quote_claim(storage, op.quote_id, quote, as_read, deal_id)
+                    await _remove_order_of_failed_booking(storage, deal_data)
                     raise
                 await _emit_deal_created(deal_data, source="bulk")
 
@@ -1020,6 +1090,9 @@ async def bulk_deal_operations(
                 deal["cancelled_at"] = datetime.utcnow().isoformat() + "Z"
                 deal["cancel_reason"] = op.notes or "Cancelled via bulk operation"
                 await storage.set_deal(op.deal_id, deal)
+                await order_service.close_order_for_deal(
+                    storage, op.deal_id, reason=f"Deal cancelled: {deal['cancel_reason']}"
+                )
 
                 results.append(_result(i, "cancel", True, deal_id=op.deal_id))
 
@@ -1194,10 +1267,16 @@ async def export_deals(format: str = "generic", status: Optional[str] = None) ->
         }
     else:
         # Generic format
+        from .deals_api import stored_deal_openrtb_params
+
+        deals = []
+        for d in all_deals:
+            params = stored_deal_openrtb_params(d)
+            deals.append({**d, "openrtb_params": params} if params is not None else d)
         return {
             "format": "generic",
-            "deals": [{**d, "currency": _stored_deal_currency(d)} for d in all_deals],
-            "count": len(all_deals),
+            "deals": [_generic_export_record(d) for d in deals],
+            "count": len(deals),
         }
 
 
@@ -1221,6 +1300,14 @@ async def push_deal_to_buyers(request: Any) -> dict[str, Any]:
 
     # Build IAB Deal object
     deal_type = request.deal_type or (stored_deal or {}).get("deal_type", "PD")
+    if _normalize_deal_type_code(str(deal_type)) is None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "invalid_deal_type",
+                "message": f"Deal type must be one of: PG, PD, PA. Got: {deal_type}",
+            },
+        )
     price = request.price or _stored_deal_cpm(stored_deal or {}) or 0
     currency = _outgoing_deal_currency(stored_deal, request.price)
 
@@ -1624,7 +1711,6 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
     resolution reads the single cached catalog source (EP-3.3) instead of
     running ProductSetupFlow per request.
     """
-    from ..config import get_settings
     from ..storage.factory import get_storage
     from .curator_registry import build_curator_registry
 
@@ -1698,36 +1784,21 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
     # Generate deal
     now = datetime.utcnow()
     deal_id = f"CUR-{uuid.uuid4().hex[:12].upper()}"
-    flight_start = request.flight_start or now.strftime("%Y-%m-%d")
-    flight_end = request.flight_end or (now + timedelta(days=30)).strftime("%Y-%m-%d")
+    flight_start, flight_end = require_flight_dates(request.flight_start, request.flight_end)
 
-    # Build schain with publisher + curator nodes
-    settings = get_settings()
-    seller_domain = getattr(settings, "seller_domain", "demo-publisher.example.com")
-    seller_name = getattr(settings, "seller_organization_name", "Demo Publisher")
+    from ..models.supply_chain import SchainNode
 
-    schain = {
-        "ver": "1.0",
-        "complete": 1,
-        "nodes": [
-            # Publisher node
-            {
-                "asi": seller_domain,
-                "sid": "default",
-                "hp": 1,
-                "name": seller_name,
-                "domain": seller_domain,
-            },
-            # Curator node
-            {
-                "asi": curator.domain,
-                "sid": curator.curator_id,
-                "hp": 1,
-                "name": curator.name,
-                "domain": curator.domain,
-            },
-        ],
-    }
+    schain = _build_seller_schain(
+        [
+            SchainNode(
+                asi=curator.domain,
+                sid=curator.curator_id,
+                hp=1,
+                name=curator.name,
+                domain=curator.domain,
+            )
+        ]
+    )
 
     deal_data = {
         "deal_id": deal_id,
@@ -1758,11 +1829,15 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
     }
 
     storage = await get_storage()
+    await order_service.open_order_for_deal(
+        storage, deal_data, reason=f"Curated deal by {curator.curator_id}"
+    )
     await storage.set_deal(deal_id, deal_data)
     await _emit_deal_created(deal_data, source="curated")
 
     return {
         "deal_id": deal_id,
+        "order_id": deal_data["order_id"],
         "status": "confirmed",
         "deal_type": request.deal_type,
         "pricing": {
@@ -1837,12 +1912,18 @@ async def migrate_deal(
             },
         )
 
+    old_terms = old_deal.get("terms") if isinstance(old_deal.get("terms"), dict) else {}
+    flight_start, flight_end = require_flight_dates(
+        request.flight_start or old_deal.get("flight_start") or old_terms.get("flight_start"),
+        request.flight_end or old_deal.get("flight_end") or old_terms.get("flight_end"),
+        allow_past_start=not request.flight_start,
+    )
+
     # Build new deal from old deal + overrides
     now = datetime.utcnow()
     new_deal_id = f"DEMO-{uuid.uuid4().hex[:12].upper()}"
 
     old_product = old_deal.get("product") if isinstance(old_deal.get("product"), dict) else {}
-    old_terms = old_deal.get("terms") if isinstance(old_deal.get("terms"), dict) else {}
 
     old_product_id = old_deal.get("product_id") or old_product.get("product_id")
     old_impressions = old_deal.get("impressions") or old_terms.get("impressions")
@@ -1936,25 +2017,28 @@ async def migrate_deal(
         if basis == "carried_over"
         else seller_currency(),
         "impressions": impressions,
-        "flight_start": request.flight_start
-        or old_deal.get("flight_start")
-        or old_terms.get("flight_start")
-        or now.strftime("%Y-%m-%d"),
-        "flight_end": request.flight_end
-        or old_deal.get("flight_end")
-        or old_terms.get("flight_end")
-        or (now + timedelta(days=30)).strftime("%Y-%m-%d"),
+        "flight_start": flight_start,
+        "flight_end": flight_end,
         "buyer_seat_ids": request.buyer_seat_ids or old_deal.get("buyer_seat_ids", []),
         "buyer_id": old_deal.get("buyer_id"),
         # Lineage
         "parent_deal_id": deal_id,
         "migration_reason": request.reason,
         # Carry forward schain and activation instructions
-        "schain": old_deal.get("schain"),
+        "schain": published_schain(old_deal.get("schain")),
         "activation_instructions": old_deal.get("activation_instructions"),
         "created_at": now.isoformat() + "Z",
     }
 
+    code = _normalize_deal_type_code(str(new_deal["deal_type"]))
+    if code is not None and new_deal["actual_price_cpm"] is not None:
+        new_deal.update(
+            _template_deal_openrtb(new_deal_id, code, new_deal["actual_price_cpm"], new_deal)
+        )
+
+    await order_service.open_order_for_deal(
+        storage, new_deal, reason=f"Replacement for deal {deal_id}"
+    )
     await storage.set_deal(new_deal_id, new_deal)
 
     # Deprecate old deal
@@ -1963,6 +2047,9 @@ async def migrate_deal(
     old_deal["deprecated_reason"] = request.reason or "Replaced by migration"
     old_deal["replacement_deal_id"] = new_deal_id
     await storage.set_deal(deal_id, old_deal)
+    await order_service.close_order_for_deal(
+        storage, deal_id, reason=f"Deal replaced by {new_deal_id}"
+    )
     await _emit_deal_created(new_deal, source="migration")
 
     return {
@@ -2011,6 +2098,9 @@ async def deprecate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         deal["replacement_deal_id"] = request.replacement_deal_id
 
     await storage.set_deal(deal_id, deal)
+    await order_service.close_order_for_deal(
+        storage, deal_id, reason=f"Deal deprecated: {request.reason}"
+    )
 
     return {
         "deal_id": deal_id,

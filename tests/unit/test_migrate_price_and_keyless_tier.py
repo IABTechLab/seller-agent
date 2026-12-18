@@ -140,6 +140,7 @@ class TestKeylessCallerNamingTrustedAgent:
                     json={
                         "product_id": _PRODUCT,
                         "buyer_tier": "advertiser",
+                        "agency_id": "agency-1",
                         "advertiser_id": "adv-1",
                         "agent_url": BUYER_URL,
                     },

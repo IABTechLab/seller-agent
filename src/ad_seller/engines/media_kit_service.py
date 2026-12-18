@@ -15,7 +15,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 from ..models.buyer_identity import AccessTier, BuyerContext
-from ..models.currency import format_price
+from ..models.currency import format_price, normalize_currency_code
 from ..models.flow_state import ProductDefinition
 from ..models.media_kit import (
     AuthenticatedPackageView,
@@ -30,6 +30,8 @@ from ..storage.base import StorageBackend
 from .pricing_rules_engine import PricingRulesEngine
 
 logger = logging.getLogger(__name__)
+
+_reported_foreign_packages: set[tuple[str, str]] = set()
 
 
 # =============================================================================
@@ -183,6 +185,11 @@ class AudienceFilter(BaseModel):
         return True
 
 
+def _package_from_storage(data: dict[str, Any]) -> Package:
+    """A stored package. Records stored without a currency were priced in USD."""
+    return Package(**{**data, "currency": data.get("currency") or "USD"})
+
+
 class MediaKitService:
     """Service for package management and tier-gated inventory discovery.
 
@@ -235,7 +242,11 @@ class MediaKitService:
     async def get_package_public(self, package_id: str) -> Optional[PublicPackageView]:
         """Get a single package as public view."""
         package = await self._load_package(package_id)
-        if not package or package.status != PackageStatus.ACTIVE:
+        if (
+            not package
+            or package.status != PackageStatus.ACTIVE
+            or not self._in_seller_currency(package)
+        ):
             return None
         return self._to_public_view(package)
 
@@ -246,7 +257,11 @@ class MediaKitService:
     ) -> Optional[AuthenticatedPackageView]:
         """Get a single package as authenticated view."""
         package = await self._load_package(package_id)
-        if not package or package.status != PackageStatus.ACTIVE:
+        if (
+            not package
+            or package.status != PackageStatus.ACTIVE
+            or not self._in_seller_currency(package)
+        ):
             return None
         return self._to_authenticated_view(package, buyer_context)
 
@@ -290,6 +305,19 @@ class MediaKitService:
                     f"Mutable fields: {sorted(allowed)}"
                 ),
             )
+
+        if "currency" in updates:
+            seller = self._pricing.config.default_currency
+            try:
+                currency = normalize_currency_code(updates["currency"])
+            except ValueError as e:
+                raise HTTPException(status_code=422, detail=str(e)) from e
+            if currency != seller:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Package currency {currency} does not match the seller currency {seller}.",
+                )
+            updates = {**updates, "currency": currency}
 
         package = await self._load_package(package_id)
         if not package:
@@ -492,8 +520,10 @@ class MediaKitService:
         raw_list = await self._storage.list_packages()
         packages = []
         for data in raw_list:
-            pkg = Package(**data)
+            pkg = _package_from_storage(data)
             if pkg.status != PackageStatus.ACTIVE:
+                continue
+            if not self._in_seller_currency(pkg):
                 continue
             if layer and pkg.layer != layer:
                 continue
@@ -508,7 +538,27 @@ class MediaKitService:
         data = await self._storage.get_package(package_id)
         if not data:
             return None
-        return Package(**data)
+        return _package_from_storage(data)
+
+    def _in_seller_currency(self, package: Package) -> bool:
+        """Whether a package is priced in the seller currency.
+
+        A package in another currency is left out of buyer reads and logged
+        once, so its price is never shown under a currency it was not set in.
+        """
+        if package.currency == self._pricing.config.default_currency:
+            return True
+        reported = (package.package_id, package.currency)
+        if reported in _reported_foreign_packages:
+            return False
+        _reported_foreign_packages.add(reported)
+        logger.warning(
+            "Package %s left out: priced in %s, seller currency is %s",
+            package.package_id,
+            package.currency,
+            self._pricing.config.default_currency,
+        )
+        return False
 
     def _format_price(self, amount: float) -> str:
         return format_price(amount, self._pricing.config.default_currency, 0)
