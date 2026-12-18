@@ -1093,6 +1093,8 @@ class TestMcpCreateDealFromTemplateGated:
             "flight_end": "2026-04-30",
             "buyer_tier": "public",
             "activation_instructions": {},
+            "guaranteed": False,
+            "openrtb_params": None,
             "schain": {},
             "created_at": "2026-04-01T00:00:00Z",
         }

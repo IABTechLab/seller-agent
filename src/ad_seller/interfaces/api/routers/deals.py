@@ -480,6 +480,7 @@ async def create_deal_from_template(
 
     return DealFromTemplateResponse(
         deal_id=deal_data["deal_id"],
+        order_id=deal_data.get("order_id"),
         status="confirmed",
         deal_type=deal_data["deal_type"],
         product_id=deal_data["product_id"],
@@ -490,6 +491,8 @@ async def create_deal_from_template(
         flight_end=deal_data["flight_end"],
         buyer_tier=deal_data["buyer_tier"],
         activation_instructions=deal_data["activation_instructions"],
+        guaranteed=deal_data["guaranteed"],
+        openrtb_params=deal_data["openrtb_params"],
         schain=deal_data["schain"],
         created_at=deal_data["created_at"],
     )
@@ -634,17 +637,45 @@ async def create_curated_deal(request: CuratedDealRequest):
 async def migrate_deal(
     deal_id: str,
     request: DealMigrationRequest,
-    api_key_record=Depends(deps._get_optional_api_key_record),
+    api_key_record=Depends(deps._require_operator_api_key_record),
 ):
     """Migrate (replace) an existing deal with a new one.
+
+    Requires an operator credential (no key → 401, buyer key → 403):
+    migration deprecates the buyer's deal and can re-price it, so only the
+    seller's operator may do it until deal ownership lets the booking buyer
+    migrate its own deals.
 
     Creates a replacement deal with parent_deal_id lineage pointing
     to the old deal, then deprecates the old deal. The buyer's Deal
     Jockey can follow the lineage chain to track deal evolution.
 
+    The replacement keeps the agreed price when product, deal type and
+    impressions are unchanged; otherwise it is re-priced at the caller's
+    verified tier, which for an operator key is the public list price.
+    ``max_cpm`` is only a cap (422 ``below_floor_price``).
+
     Returns the new deal with lineage metadata.
     """
-    return await deal_service.migrate_deal(deal_id, request)
+    buyer_ident = request.buyer_identity
+    context = await deps._verified_buyer_context(
+        endpoint="POST /api/v1/deals/{deal_id}/migrate",
+        buyer_tier=(
+            "advertiser"
+            if (buyer_ident and buyer_ident.advertiser_id)
+            else "agency"
+            if (buyer_ident and buyer_ident.agency_id)
+            else "seat"
+            if (buyer_ident and buyer_ident.seat_id)
+            else "public"
+        ),
+        agency_id=buyer_ident.agency_id if buyer_ident else None,
+        advertiser_id=buyer_ident.advertiser_id if buyer_ident else None,
+        seat_id=buyer_ident.seat_id if buyer_ident else None,
+        api_key_record=api_key_record,
+    )
+    catalog = await deps.get_product_catalog()
+    return await deal_service.migrate_deal(deal_id, request, catalog, context)
 
 
 @router.post("/api/v1/deals/{deal_id}/deprecate", tags=["Deal Booking"])

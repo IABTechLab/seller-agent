@@ -39,7 +39,7 @@ from iab_agentic_primitives.protocol import DealBookingResponse
 from iab_agentic_primitives.protocol import (
     ProductAvailsSearch as ProductAvailsSearch,  # noqa: PLC0414 — explicit re-export
 )
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ...models.currency import normalize_currency_code, seller_currency
 from ...models.linear_tv import DEMO_PATTERN, DaypartName
@@ -427,12 +427,19 @@ class CreateChangeRequestModel(BaseModel):
     """Request to create a change request for an order."""
 
     idempotency_key: str = Field(min_length=1)
-    order_id: str
+    order_id: Optional[str] = None
+    deal_id: Optional[str] = None
     change_type: str
     diffs: list[FieldDiffModel] = []
     proposed_values: Optional[dict] = None
     reason: str = ""
     requested_by: str = "system"
+
+    @model_validator(mode="after")
+    def _names_order_or_deal(self) -> "CreateChangeRequestModel":
+        if not self.order_id and not self.deal_id:
+            raise ValueError("A change request needs an order_id or a deal_id.")
+        return self
 
 
 class ReviewChangeRequestModel(BaseModel):
@@ -463,6 +470,7 @@ class DealFromTemplateResponse(BaseModel):
     """Response for template-based deal creation."""
 
     deal_id: str
+    order_id: Optional[str] = None
     status: str
     deal_type: str
     product_id: str
@@ -473,6 +481,8 @@ class DealFromTemplateResponse(BaseModel):
     flight_end: str
     buyer_tier: str
     activation_instructions: dict[str, str]
+    guaranteed: bool = False
+    openrtb_params: Optional[dict[str, Any]] = None
     schain: Optional[dict[str, Any]] = None
     created_at: str
 
@@ -503,9 +513,9 @@ class SupplyChainNodeModel(BaseModel):
 
     asi: str  # Account System Identifier (domain)
     sid: str  # Seller ID within the exchange
-    name: str
-    domain: str
-    seller_type: str  # PUBLISHER, INTERMEDIARY, BOTH
+    name: Optional[str] = None
+    domain: Optional[str] = None
+    seller_type: Optional[str] = None  # PUBLISHER, INTERMEDIARY, BOTH; None = not known
     is_direct: bool
     comment: Optional[str] = None
 
@@ -514,9 +524,9 @@ class SupplyChainResponse(BaseModel):
     """Supply chain transparency response (sellers.json-like self-description)."""
 
     seller_id: str
-    seller_name: str
-    seller_type: str  # PUBLISHER, INTERMEDIARY, BOTH
-    domain: str
+    seller_name: Optional[str] = None
+    seller_type: Optional[str] = None  # PUBLISHER, INTERMEDIARY, BOTH; None = not known
+    domain: Optional[str] = None
     is_direct: bool
     supported_deal_types: list[str]
     contact_email: Optional[str] = None

@@ -20,6 +20,7 @@ from ad_seller.interfaces.api import deps as api_deps  # noqa: E402
 from ad_seller.interfaces.api.main import _get_optional_api_key_record, app  # noqa: E402
 from ad_seller.models.api_key import ApiKeyRole  # noqa: E402
 from ad_seller.models.buyer_identity import BuyerIdentity  # noqa: E402
+from tests.unit.test_curated_deal import _catalog, _make_product  # noqa: E402
 from tests.unit.test_trust_tier_verification import _mock_catalog  # noqa: E402
 
 
@@ -630,6 +631,12 @@ class TestAuthBeforeLookup:
         assert statuses == [404, 404, 404]
 
 
+_MIGRATION_CATALOG = _catalog(
+    _make_product(product_id="ctv-premium-sports", floor_cpm=5.0),
+    _make_product(product_id="p", floor_cpm=5.0),
+)
+
+
 class TestMigratedDealKeepsOwner:
     """A deal replaced by migration still belongs to the buyer that booked the original."""
 
@@ -650,8 +657,11 @@ class TestMigratedDealKeepsOwner:
         request = SimpleNamespace(**fields)
         from ad_seller.services import deal_service
 
-        with patch("ad_seller.storage.factory.get_storage", return_value=mock_storage):
-            result = await deal_service.migrate_deal(deal_id, request)
+        with (
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+            patch.object(deal_service, "_seller_cpm", AsyncMock(return_value=12.0)),
+        ):
+            result = await deal_service.migrate_deal(deal_id, request, _MIGRATION_CATALOG)
         return result["new_deal_id"]
 
     @pytest.mark.parametrize(
@@ -724,7 +734,13 @@ class TestMigratedDealKeepsOwner:
         from ad_seller.interfaces.mcp_server import migrate_deal as mcp_migrate_deal
 
         _seed(mock_storage, _quote_deal(buyer_id=self.OWNER_ID))
-        with patch("ad_seller.storage.factory.get_storage", return_value=mock_storage):
+        with (
+            patch("ad_seller.storage.factory.get_storage", return_value=mock_storage),
+            patch(
+                "ad_seller.interfaces.mcp_server._static_catalog",
+                AsyncMock(return_value=_MIGRATION_CATALOG),
+            ),
+        ):
             result = json.loads(await mcp_migrate_deal("DEMO-QTE0001", reason="via mcp"))
 
         new_id = result["new_deal_id"]

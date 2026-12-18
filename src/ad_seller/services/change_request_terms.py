@@ -12,6 +12,7 @@ from typing import Any, Optional
 from fastapi import HTTPException
 
 from ..models.change_request import ChangeType, FieldDiff
+from .deal_lifecycle_service import CLOSED_STATUSES
 
 FIELDS_BY_TYPE: dict[ChangeType, frozenset[str]] = {
     ChangeType.FLIGHT_DATES: frozenset({"flight_start", "flight_end"}),
@@ -19,17 +20,12 @@ FIELDS_BY_TYPE: dict[ChangeType, frozenset[str]] = {
     ChangeType.PRICING: frozenset({"final_cpm"}),
 }
 COMMERCIAL_FIELDS: frozenset[str] = frozenset().union(*FIELDS_BY_TYPE.values())
-# Same set as deal_lifecycle_service.CLOSED_STATUSES (#185); import it from
-# there once both are merged.
-CLOSED_DEAL_STATUSES: frozenset[str] = frozenset(
-    {"cancelled", "deprecated", "expired", "completed", "failed"}
-)
 
 
 def ensure_deal_open(deal: dict[str, Any]) -> None:
     """Raise 409 ``deal_closed`` for a deal that has stopped trading."""
     status = deal.get("status")
-    if status in CLOSED_DEAL_STATUSES:
+    if status in CLOSED_STATUSES:
         raise HTTPException(
             status_code=409,
             detail={
@@ -153,8 +149,48 @@ def normalize_diffs(
                 f"proposed_values.{key} must match the {key} diff's new_value.",
             )
 
+    if change_type == ChangeType.CANCELLATION:
+        cancellation_effective_date(proposed_values)
     _check_window(deal, changed)
     return normalized
+
+
+def cancellation_effective_date(proposed_values: Optional[dict[str, Any]]) -> Optional[str]:
+    """The ``effective_date`` a cancellation request asks for, or ``None`` for the apply date."""
+    value = (proposed_values or {}).get("effective_date")
+    return None if value is None else _coerce("effective_date", value)
+
+
+async def ensure_not_below_floor(deal: dict[str, Any], price: float) -> None:
+    """Raise 422 ``below_floor_price`` for a price under the deal's floor.
+
+    The floor is the product's ``floor_cpm`` when the deal's product is in
+    the catalog, and never lower than the seller's global floor.
+    """
+    from ..models.currency import format_price, seller_currency
+    from ..models.pricing_tiers import TieredPricingConfig
+    from . import catalog_service
+
+    product_id = deal.get("product_id") or (deal.get("product") or {}).get("product_id")
+    product = None
+    if product_id:
+        product = (await catalog_service.get_static_product_catalog())["products"].get(product_id)
+    floor = max(
+        float(getattr(product, "floor_cpm", None) or 0),
+        TieredPricingConfig(seller_organization_id="default").global_floor_cpm,
+    )
+    if price < floor:
+        currency = deal.get("currency") or _pricing(deal).get("currency") or seller_currency()
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "below_floor_price",
+                "message": f"final_cpm {format_price(price, currency)} is below the "
+                f"floor of {format_price(floor, currency)} for this deal.",
+                "floor_cpm": floor,
+                "final_cpm": price,
+            },
+        )
 
 
 def _type_for(field: str) -> ChangeType:

@@ -12,10 +12,27 @@ with case-insensitive variable names.
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
 | `ANTHROPIC_API_KEY` | `str` | `None` | API key for the default LLM provider (see [Supported Providers](#supported-providers)). Optional to start the server; required at use time for LLM-backed flows, which raise a clear error if it is missing |
-| `SELLER_ORGANIZATION_ID` | `str` | auto-generated | Your organization ID |
+| `SELLER_ORGANIZATION_ID` | `str` | `None` | Your seller ID: the supply chain `sid`, and `seller_organization_id` / `seller_id` on products and quotes. See [Seller identity and supply chain](#seller-identity-and-supply-chain) |
 | `SELLER_ORGANIZATION_NAME` | `str` | `"Default Publisher"` | Organization display name |
+| `SELLER_DOMAIN` | `str` | `None` | Canonical domain of the system selling your deals, e.g. `pub.example` (no scheme or path). The supply chain `asi` and `domain` |
+| `SELLER_TYPE` | `str` | `None` | Your sellers.json `seller_type` when you have no sellers.json: `PUBLISHER`, `INTERMEDIARY` or `BOTH` (case-insensitive). Set `PUBLISHER` if you own the inventory |
+| `SELLERS_JSON_PATH` | `str` | `None` | Optional path to the sellers.json that lists your seller ID |
 | `SELLER_AGENT_NAME` | `str` | `"Ad Seller Agent"` | Agent name shown in discovery |
 | `SELLER_AGENT_URL` | `str` | `"http://localhost:8000"` | Public URL for agent discovery (`.well-known/agent.json`) |
+
+### Seller identity and supply chain
+
+Deals carry an OpenRTB SupplyChain object (`schain`) starting with one node for this seller: `asi` is `SELLER_DOMAIN`, `sid` is `SELLER_ORGANIZATION_ID`, and `name`/`domain` describe the business. The same identity is served by `GET /api/v1/supply-chain` and the MCP `get_supply_chain` tool. Curated deals add the curator as a second node.
+
+When `SELLERS_JSON_PATH` is set, the entry whose `seller_id` is `SELLER_ORGANIZATION_ID` supplies the name, business domain and `seller_type`. A confidential entry omits name and domain. If the file can't be read or doesn't list the seller, a warning is logged and the settings above are used.
+
+Without a sellers.json entry, `seller_type` comes from `SELLER_TYPE`. `complete` is `1` only when the seller type is `PUBLISHER`: the chain behind an `INTERMEDIARY` or `BOTH` seller isn't known here, and when neither sellers.json nor `SELLER_TYPE` says what the seller is, the chain isn't claimed complete either (`complete: 0`, `seller_type: null`, `is_direct: false`). A publisher without a sellers.json sets `SELLER_TYPE=PUBLISHER`. An invalid `SELLER_TYPE` stops the seller at startup.
+
+The node's `name` comes from sellers.json or `SELLER_ORGANIZATION_NAME`. While `SELLER_ORGANIZATION_NAME` is still its default (`Default Publisher`), it is a placeholder and is left out.
+
+Until both `SELLER_DOMAIN` and `SELLER_ORGANIZATION_ID` are set, deals carry no `schain`, the supply-chain response has an empty `schain`, and a warning is logged at startup. A placeholder identity is never published. An invalid `SELLER_DOMAIN` (for example `https://pub.example/`) stops the seller at startup.
+
+Deals booked before the seller identity was configurable stored a placeholder seller (`demo-publisher.example.com`). Their chain is left out wherever the deal is published (`GET /api/v1/deals/{deal_id}`, deal lists, the generic DSP export) and is not carried into a migrated replacement, so they show no `supply_chain`. The stored records are not rewritten.
 
 ## Protocol & API Settings
 
@@ -174,14 +191,15 @@ The seller prices in one currency, set by `DEFAULT_CURRENCY`. Products, packages
 
 - A rate card entry in another currency is rejected (HTTP 422 on `PUT /api/v1/rate-card`, an error result from the MCP `update_rate_card` tool). An entry with no `currency` takes the seller currency.
 - A catalog row (CSV `currency` column) in another currency, or with an invalid code, is left out of the catalog and logged as an error.
+- A stored package in another currency (for example one created before `DEFAULT_CURRENCY` changed) is left out of package listings, search and package detail, and logged as an error. It stays in storage unchanged. Packages stored without a currency were priced in USD.
 - A buyer `target_cpm` on `POST /api/v1/quotes`, or a `buyer_price` on `POST /api/v1/negotiations/messages`, in another currency is rejected with HTTP 400 `unsupported_capability` (`capability: "currency:<code>"`).
 - A `DEFAULT_CURRENCY` that isn't three letters (for example `EURO`) stops the seller at startup. The code is not checked against the ISO 4217 list, so use a real one.
 
-Deals booked from a quote, a template or a curator are priced and stored in the seller currency, their OpenRTB `bidfloorcur` is that currency, and price text in rationales, counter-offers and errors uses it (`$12.50` for USD, `12.50 GBP` otherwise). A deal's currency is fixed when it is booked:
+Deals booked from a quote, a template or a curator are priced and stored in the seller currency, their OpenRTB `bidfloorcur` is that currency, and price text in rationales, counter-offers and errors uses it (`$12.50` for USD, `12.50 GBP` otherwise; currencies with no minor unit, such as `JPY` and `KRW`, print without decimals, `1200 JPY`). A deal's currency is fixed when it is booked:
 
 - DSP exports (`GET /api/v1/deals/export`, all formats; `generic` adds a `currency` key to each deal) and the IAB Deals API push label each deal with its own stored currency. Deals stored before deals carried a currency are reported as USD, the only currency they could have been priced in.
-- A migrated deal keeps the old deal's currency when it keeps the old price; a new `max_cpm` is in the seller currency.
-- A push or an SSP distribution of a stored deal uses that deal's currency. With an explicit `price` (push) or `cpm` (SSP), or with no stored deal, it uses the seller currency. Deals created by the activation flow are sent to the SSP in their own currency. The Index Exchange connector sends no currency with the deal, so its floor is read in whatever currency the Index Exchange account uses.
+- A migrated deal keeps the old deal's currency when it carries over the old price; a re-priced replacement is in the seller currency.
+- A push or an SSP distribution of a stored deal uses that deal's currency. With an explicit `price` (push) or `cpm` (SSP), or with no stored deal, it uses the seller currency. Deals created by the activation flow are sent to the SSP, and created in the ad server, in their own currency; an IO line item is in the seller currency. The Index Exchange connector sends no currency with the deal, so its floor is read in whatever currency the Index Exchange account uses.
 
 The bundled sample catalogs in `data/csv/samples/` are priced in USD. With any other `DEFAULT_CURRENCY` every sample row is left out, so the catalog is empty and the only sign is one error log per row. Use your own catalog, with a `currency` column in the seller currency or left blank.
 

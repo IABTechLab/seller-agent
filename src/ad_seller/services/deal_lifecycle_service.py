@@ -15,6 +15,7 @@ from typing import Any, Optional
 from fastapi import HTTPException
 
 from ..models.api_key import ApiKeyRole
+from . import order_service
 
 GRACE_DAYS = 1
 CLOSED_STATUSES = frozenset({"cancelled", "deprecated", "expired", "completed", "failed"})
@@ -60,12 +61,19 @@ def _require_key(api_key_record: Any) -> None:
         )
 
 
-def _authorize(deal: dict[str, Any], api_key_record: Any) -> str:
-    """The acting party (``operator`` or the owner), or raise 401/403."""
+def acting_party(api_key_record: Any) -> Optional[str]:
+    """``operator`` or the buyer's owner identity for a key, or raise 401 without one."""
     _require_key(api_key_record)
     if api_key_record.role == ApiKeyRole.OPERATOR:
         return "operator"
-    caller = owner_key(api_key_record)
+    return owner_key(api_key_record)
+
+
+def _authorize(deal: dict[str, Any], api_key_record: Any) -> str:
+    """The acting party (``operator`` or the owner), or raise 401/403."""
+    caller = acting_party(api_key_record)
+    if caller == "operator":
+        return caller
     owner = deal_owner(deal)
     if owner is None:
         raise HTTPException(
@@ -285,6 +293,10 @@ async def cancel_deal(deal_id: str, request: Any, api_key_record: Any) -> dict[s
     deal.setdefault("cancellations", []).append(record)
     deal["updated_at"] = record["recorded_at"]
     await storage.set_deal(deal_id, deal)
+    if deal["status"] == "cancelled":
+        await order_service.close_order_for_deal(
+            storage, deal_id, reason=f"Deal cancelled: {request.reason}", actor=actor
+        )
     await emit_event(
         event_type=EventType.DEAL_CANCELLED,
         deal_id=deal_id,

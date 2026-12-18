@@ -37,7 +37,7 @@ from ad_seller.models.currency import (  # noqa: E402
     normalize_currency_code,
 )
 from ad_seller.models.flow_state import ProductDefinition  # noqa: E402
-from ad_seller.models.media_kit import Package, PackageLayer  # noqa: E402
+from ad_seller.models.media_kit import Package, PackageLayer, PackageStatus  # noqa: E402
 from ad_seller.models.pricing_tiers import TieredPricingConfig  # noqa: E402
 from ad_seller.services import catalog_service, quote_service, rate_card_service  # noqa: E402
 
@@ -177,6 +177,21 @@ class TestFormatting:
         assert format_price(1500, "JPY", 0) == "1500 JPY"
         assert format_price_range(10, 14, "GBP") == "10-14 GBP"
 
+    @pytest.mark.parametrize("code", ["JPY", "KRW", "CLP", "ISK", "VND", "XOF"])
+    def test_zero_decimal_currencies_print_without_decimals(self, code):
+        assert format_price(1200, code) == f"1200 {code}"
+        assert format_price(1200.4, code, 4) == f"1200 {code}"
+        assert format_price_range(1000.0, 1400.0, code, 2) == f"1000-1400 {code}"
+
+    def test_other_currencies_keep_the_requested_decimals(self):
+        assert format_price(1200, "EUR") == "1200.00 EUR"
+        assert format_price(12.345, "KWD", 3) == "12.345 KWD"
+        assert format_price(12.5, "USD", 0) == "$12"
+        assert format_price_range(10, 14, "USD", 2) == "$10.00-$14.00"
+
+    def test_unformatted_amount_is_left_exact(self):
+        assert format_price(1200.5, "JPY", None) == "1200.5 JPY"
+
 
 # =============================================================================
 # Pricing engine and models follow the seller currency
@@ -236,6 +251,192 @@ class TestPricingFollowsSellerCurrency:
 # =============================================================================
 # Catalog rows in another currency are left out
 # =============================================================================
+
+
+@pytest.fixture
+async def package_storage(tmp_path):
+    from ad_seller.storage.sqlite_backend import SQLiteBackend
+
+    backend = SQLiteBackend(f"sqlite:///{tmp_path}/packages.db")
+    await backend.connect()
+    yield backend
+    await backend.disconnect()
+
+
+async def _store_package(storage, package_id, currency=None, **fields):
+    data = Package(
+        package_id=package_id,
+        name=f"Sports {package_id}",
+        layer=PackageLayer.CURATED,
+        status=PackageStatus.ACTIVE,
+        base_price=20.0,
+        tags=["sports"],
+        **fields,
+    ).model_dump(mode="json")
+    if currency is None:
+        del data["currency"]
+    else:
+        data["currency"] = currency
+    await storage.set_package(package_id, data)
+
+
+def _media_kit(storage):
+    from ad_seller.engines.media_kit_service import MediaKitService
+
+    config = TieredPricingConfig(seller_organization_id="s")
+    return MediaKitService(storage, PricingRulesEngine(config))
+
+
+def _agency():
+    return BuyerContext(
+        identity=BuyerIdentity(agency_id="ag-1", seat_id="s-1"), is_authenticated=True
+    )
+
+
+@pytest.fixture(autouse=True)
+def _fresh_package_reports():
+    from ad_seller.engines import media_kit_service
+
+    media_kit_service._reported_foreign_packages.clear()
+    yield
+    media_kit_service._reported_foreign_packages.clear()
+
+
+class TestPackageCurrency:
+    async def test_left_out_package_is_logged_once_as_a_warning(
+        self, seller_currency, package_storage, caplog
+    ):
+        await _store_package(package_storage, "usd", "USD")
+        service = _media_kit(package_storage)
+
+        await service.list_packages_public()
+        await service.list_packages_public()
+        await service.get_package_public("usd")
+
+        records = [r for r in caplog.records if "usd left out" in r.getMessage()]
+        assert [r.levelname for r in records] == ["WARNING"]
+
+    @pytest.mark.parametrize("supplied", ["GBP", "gbp", " gbp "])
+    async def test_update_keeps_the_seller_currency(
+        self, seller_currency, package_storage, supplied
+    ):
+        await _store_package(package_storage, "gbp", "GBP")
+        service = _media_kit(package_storage)
+
+        updated = await service.update_package("gbp", {"currency": supplied})
+
+        assert updated.currency == "GBP"
+        assert [p.package_id for p in await service.list_packages_public()] == ["gbp"]
+
+    @pytest.mark.parametrize(
+        ("supplied", "message"),
+        [
+            ("USD", "does not match the seller currency GBP"),
+            ("pounds", "ISO 4217"),
+            ("", "ISO 4217"),
+            (826, "ISO 4217"),
+            (None, "ISO 4217"),
+        ],
+    )
+    async def test_update_to_another_currency_is_refused(
+        self, seller_currency, package_storage, supplied, message
+    ):
+        from fastapi import HTTPException
+
+        await _store_package(package_storage, "gbp", "GBP")
+        service = _media_kit(package_storage)
+
+        with pytest.raises(HTTPException) as refused:
+            await service.update_package("gbp", {"currency": supplied})
+
+        assert refused.value.status_code == 422
+        assert message in str(refused.value.detail)
+        assert (await package_storage.get_package("gbp"))["currency"] == "GBP"
+        assert [p.package_id for p in await service.list_packages_public()] == ["gbp"]
+
+    async def test_update_route_refuses_another_currency(
+        self, seller_currency, package_storage, client
+    ):
+        await _store_package(package_storage, "gbp", "GBP")
+        with patch(
+            "ad_seller.storage.factory.get_storage", AsyncMock(return_value=package_storage)
+        ):
+            resp = await client.put("/packages/gbp", json={"currency": "usd"})
+            listed = await client.get("/media-kit/packages")
+
+        assert resp.status_code == 422, resp.text
+        assert [p["package_id"] for p in listed.json()["packages"]] == ["gbp"]
+
+    async def test_packages_in_another_currency_are_left_out(
+        self, seller_currency, package_storage, caplog
+    ):
+        await _store_package(package_storage, "gbp", "GBP")
+        await _store_package(package_storage, "usd", "USD")
+        await _store_package(package_storage, "legacy")
+        service = _media_kit(package_storage)
+
+        public = await service.list_packages_public()
+        authed = await service.list_packages_authenticated(_agency())
+        found = await service.search_packages("sports")
+
+        assert [p.package_id for p in public] == ["gbp"]
+        assert [(p.package_id, p.currency) for p in authed] == [("gbp", "GBP")]
+        assert [p.package_id for p in found] == ["gbp"]
+        assert "usd left out: priced in USD" in caplog.text
+        assert "legacy left out: priced in USD" in caplog.text
+
+    @pytest.mark.parametrize("package_id", ["usd", "legacy"])
+    async def test_single_package_in_another_currency_is_not_found(
+        self, seller_currency, package_storage, package_id
+    ):
+        await _store_package(package_storage, "usd", "USD")
+        await _store_package(package_storage, "legacy")
+        service = _media_kit(package_storage)
+
+        assert await service.get_package_public(package_id) is None
+        assert await service.get_package_authenticated(package_id, _agency()) is None
+
+    async def test_stored_records_are_not_rewritten(self, seller_currency, package_storage):
+        await _store_package(package_storage, "legacy")
+        service = _media_kit(package_storage)
+
+        await service.list_packages_public()
+        updated = await service.update_package("legacy", {"name": "Renamed"})
+
+        assert updated.currency == "USD"
+        assert (await package_storage.get_package("legacy"))["currency"] == "USD"
+
+    async def test_usd_seller_still_lists_legacy_packages(self, monkeypatch, package_storage):
+        monkeypatch.delenv("DEFAULT_CURRENCY", raising=False)
+        get_settings.cache_clear()
+        try:
+            await _store_package(package_storage, "legacy")
+            service = _media_kit(package_storage)
+
+            public = await service.list_packages_public()
+            detail = await service.get_package_authenticated("legacy", _agency())
+        finally:
+            get_settings.cache_clear()
+
+        assert [p.package_id for p in public] == ["legacy"]
+        assert public[0].price_range.startswith("$")
+        assert detail.currency == "USD"
+
+    async def test_routes_leave_them_out(self, seller_currency, package_storage, client):
+        await _store_package(package_storage, "gbp", "GBP")
+        await _store_package(package_storage, "usd", "USD")
+        with patch(
+            "ad_seller.storage.factory.get_storage", AsyncMock(return_value=package_storage)
+        ):
+            listed = await client.get("/media-kit/packages")
+            usd = await client.get("/media-kit/packages/usd")
+            gbp = await client.get("/media-kit/packages/gbp")
+            searched = await client.post("/media-kit/search", json={"query": "sports"})
+
+        assert [p["package_id"] for p in listed.json()["packages"]] == ["gbp"]
+        assert (usd.status_code, gbp.status_code) == (404, 200)
+        assert gbp.json()["price_range"].endswith("GBP CPM")
+        assert [p["package_id"] for p in searched.json()["results"]] == ["gbp"]
 
 
 class TestCatalogCurrency:
