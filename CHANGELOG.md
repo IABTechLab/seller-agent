@@ -201,6 +201,15 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 - The operator rate card now drives pricing: matching entries override
   catalog base CPM for quotes, bookings, and negotiation anchors (floors
   still apply); previously it was stored but never read (issue #69).
+- A below-floor offer is now countered like any other offer (#149): the
+  counter steps down from the seller's last price within
+  `per_round_concession_cap` and `total_concession_cap`, and never goes
+  below the floor. Previously it was countered at the floor itself, so one
+  counter revealed the floor, and a lowball could end below what an honest
+  offer near the floor reached. REST negotiation, chat and the proposal
+  flow share this engine. **Behavior change:** a below-floor offer gets the
+  same buyer-facing text as any counter or final offer; anything that
+  parsed "We cannot accept $X CPM" must change.
 - The proposal flow no longer kicks off the proposal-review crew when its
   result could never be used: with a positive time budget below the new
   `proposal_crew_min_budget_seconds` (default 120, env
