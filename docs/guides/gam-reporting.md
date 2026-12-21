@@ -31,6 +31,51 @@ See [Configuration Reference](configuration.md) for the full environment variabl
 
 ---
 
+## Check a delivery report through the GAM REST client
+
+Operators migrating to Google's REST API can compare a fixed date range for
+known orders against an Ad Manager report. The seller endpoints described
+below still use SOAP. This example uses the same network and service account
+settings with the `gam` extra installed.
+
+```python
+import asyncio
+from datetime import date
+
+from ad_seller.clients.gam_rest_client import GAMRestClient
+
+
+async def main():
+    async with GAMRestClient() as client:
+        rows = await client.run_delivery_report(
+            ["111", "222"],  # Replace with your GAM order IDs.
+            start_date=date(2026, 1, 1),
+            end_date=date(2026, 1, 31),
+        )
+        print(len(rows))
+
+
+asyncio.run(main())
+```
+
+The dates are inclusive in the publisher's time zone. Each call creates
+a hidden historical report, runs it and reads every page. The default
+120-second deadline covers creation, polling and retrieval. A timeout
+stops waiting locally. The remote report may continue running.
+
+The client returns native [GAM result rows](https://developers.google.com/ad-manager/api/reference/rest/v1/networks.reports.results/fetchRows).
+`dimensionValues` contains the order ID, order name, line item ID and line
+item name in that order. `metricValueGroups[0].primaryValues` contains ad
+server impressions, clicks and CPM/CPC revenue, excluding CPD. The report
+requests USD and preserves Google's typed values. Compare the same metrics
+and currency in Ad Manager before converting amounts for a dashboard.
+
+A completed report with no rows returns an empty list. An error or timeout
+raises an exception, even if earlier pages succeeded. The older `run_report`
+method only creates a report definition.
+
+---
+
 ## How It Works
 
 ```mermaid
