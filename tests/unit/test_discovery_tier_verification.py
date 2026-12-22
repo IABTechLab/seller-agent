@@ -182,6 +182,7 @@ class TestDiscoveryTierVerification:
 
 
 class TestSessionTierVerification:
+    @pytest.mark.usefixtures("anonymous_buyer_writes")
     async def test_keyless_identity_claim_creates_public_session(self, client_factory):
         captured = {}
 
@@ -255,6 +256,7 @@ class TestBlockedAgentRejected:
         assert resp.status_code == 403, resp.text
         assert "pricing" not in resp.json()
 
+    @pytest.mark.usefixtures("anonymous_buyer_writes")
     async def test_blocked_agent_gets_403_on_sessions(self, client_factory, registry, wired):
         await _register(registry, TrustStatus.BLOCKED)
         create = AsyncMock(return_value={"session_id": "s-blocked"})
@@ -273,6 +275,7 @@ class TestBlockedAgentRejected:
 class TestFlooredSessionFiling:
     """A session floored to PUBLIC must not be filed under the claimed buyer key."""
 
+    @pytest.mark.usefixtures("anonymous_buyer_writes")
     async def test_anonymous_advertiser_claim_is_filed_under_public(
         self, client_factory, storage, wired
     ):
@@ -409,6 +412,7 @@ class TestDiscoveryTrustAudit:
         records = [k for k in await _trust_keys(storage) if k.startswith("verified_trust:")]
         assert len(records) == 1
 
+    @pytest.mark.usefixtures("anonymous_buyer_writes")
     async def test_quote_with_unknown_agent_still_audits(self, client_factory, storage, wired):
         async with client_factory(None) as c:
             resp = await c.post(

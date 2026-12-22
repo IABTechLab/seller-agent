@@ -10,6 +10,7 @@ import httpx
 import pytest
 from httpx import ASGITransport
 
+from ad_seller.config import get_settings
 from ad_seller.interfaces.api.main import _get_optional_api_key_record, app
 from ad_seller.models.api_key import ApiKeyRole
 from ad_seller.models.buyer_identity import BuyerIdentity
@@ -56,10 +57,10 @@ async def _messages(sid):
     return (await (await get_storage()).get_session(sid))["messages"]
 
 
-@pytest.mark.parametrize("caller", [None, OTHER, SAME_AGENCY])
-async def test_only_the_opening_key_can_use_a_session(caller):
+@pytest.mark.parametrize(("caller", "status"), [(None, 401), (OTHER, 404), (SAME_AGENCY, 404)])
+async def test_only_the_opening_key_can_use_a_session(caller, status):
     sid = await _open(OWNER)
-    assert await _statuses(sid, caller) == [404, 404, 404]
+    assert await _statuses(sid, caller) == [status] * 3
     assert await _messages(sid) == []
 
 
@@ -68,8 +69,17 @@ async def test_owner_and_operator_can_use_a_session(caller):
     assert await _statuses(await _open(OWNER), caller) == [200, 200, 200]
 
 
-async def test_keyless_session_stays_usable_by_id():
+async def test_keyless_session_is_usable_by_id_only_with_the_flag(monkeypatch):
+    """With ``ALLOW_ANONYMOUS_BUYER_WRITES`` off, an ownerless session is operator-only."""
+    monkeypatch.setattr(get_settings(), "allow_anonymous_buyer_writes", True)
     assert await _statuses(await _open(None), None) == [200, 200, 200]
+    kept = await _open(None)
+
+    monkeypatch.setattr(get_settings(), "allow_anonymous_buyer_writes", False)
+    assert await _statuses(kept, None) == [401, 401, 401]
+    assert await _statuses(kept, OTHER) == [404, 404, 404]
+    assert await _messages(kept) == []
+    assert await _statuses(kept, OPERATOR) == [200, 200, 200]
 
 
 async def test_session_opened_before_the_key_was_recorded():
@@ -79,7 +89,7 @@ async def test_session_opened_before_the_key_was_recorded():
     for opener, caller, expected in [
         (OWNER, SAME_AGENCY, 200),
         (OWNER, OTHER, 404),
-        (OWNER, None, 404),
+        (OWNER, None, 401),
         (no_identity, _record(key_id="key-b"), 404),
     ]:
         sid = await _open(opener)
