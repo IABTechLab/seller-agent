@@ -160,7 +160,6 @@ from .deps import (  # noqa: E402,F401
     _get_media_kit_service,
     _get_optional_api_key_record,
     _get_registry_service,
-    _resolve_and_enforce_agent,
 )
 
 # Request/response models were moved to schemas.py; re-exported for

@@ -12,6 +12,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from ....models.buyer_identity import AccessTier, BuyerIdentity
 from ....services import session_service
 from .. import deps
 from ..schemas import CreateSessionRequest, SessionMessageRequest
@@ -45,11 +46,12 @@ def _key_owns(data: dict[str, Any], api_key_record: Any) -> bool:
 async def _owned_session(session_id: str, api_key_record: Any) -> None:
     """Allow the key that opened the session or an operator key; 404 otherwise.
 
-    A session opened without a key (anonymously, before keys were required
-    or with ALLOW_ANONYMOUS_BUYER_WRITES) has no owner. It is operator-only,
-    unless ALLOW_ANONYMOUS_BUYER_WRITES is on, in which case any caller the
-    route admits may use it. Not-yours reads as 404, the same as a missing
-    session.
+    Chat books real deals for the session's buyer, so holding a session id
+    is not enough. A session opened without a key (anonymously, before keys
+    were required or with ALLOW_ANONYMOUS_BUYER_WRITES) has no owner. It is
+    operator-only, unless ALLOW_ANONYMOUS_BUYER_WRITES is on, in which case
+    any caller the route admits may use it. Not-yours reads as 404, the same
+    as a missing session.
     """
     data = await session_service.get_session_record(session_id)
     if data is None:
@@ -70,11 +72,11 @@ async def create_session(
     api_key_record=Depends(deps._buyer_write_api_key_record),
 ):
     """Create a new buyer conversation session (API key required)."""
-    # Enforce agent registry
-    _, max_tier = await deps._resolve_and_enforce_agent(request.agent_url)
-
-    # API key identity overrides body params; is_authenticated derived from key
-    context = deps._build_buyer_context(
+    # The session's buyer context drives tier pricing in chat answers, so
+    # self-asserted identity floors to PUBLIC unless a seller-issued key or
+    # a registry-verified agent backs it.
+    context = await deps._verified_buyer_context(
+        endpoint="POST /sessions",
         buyer_tier="advertiser"
         if request.advertiser_id
         else ("agency" if request.agency_id else ("seat" if request.seat_id else "public")),
@@ -83,8 +85,11 @@ async def create_session(
         seat_id=request.seat_id,
         api_key_record=api_key_record,
         agent_url=request.agent_url,
-        max_access_tier=max_tier,
     )
+    # The session is indexed by the identity's pricing key, so an
+    # unverified claim floored to PUBLIC must not file it under that buyer.
+    if api_key_record is None and context.effective_tier == AccessTier.PUBLIC:
+        context = context.model_copy(update={"identity": BuyerIdentity()})
 
     return await session_service.create_session(
         buyer_context=context,

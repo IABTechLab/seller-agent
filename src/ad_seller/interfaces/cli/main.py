@@ -32,8 +32,10 @@ console = Console()
 
 
 def _fmt_cpm(value) -> str:
-    """Format a CPM for display; unpriced products show 'on request'."""
-    return f"${value:.2f}" if value is not None else "on request"
+    """Format a CPM in the seller currency; unpriced products show 'on request'."""
+    from ...models.currency import format_price, seller_currency
+
+    return format_price(value, seller_currency()) if value is not None else "on request"
 
 
 @app.command()
@@ -173,10 +175,10 @@ def price(
 
     console.print(Panel(f"Pricing for [cyan]{product.name}[/cyan]", title="Pricing"))
     console.print(f"Buyer Tier: [yellow]{context.effective_tier.value}[/yellow]")
-    console.print(f"Base Price: ${pricing['base_price']:.2f} CPM")
+    console.print(f"Base Price: {_fmt_cpm(pricing['base_price'])} CPM")
     console.print(f"Tier Discount: {pricing['tier_discount'] * 100:.0f}%")
     console.print(f"Volume Discount: {pricing['volume_discount'] * 100:.1f}%")
-    console.print(f"[green]Final Price: ${pricing['final_price']:.2f} CPM[/green]")
+    console.print(f"[green]Final Price: {_fmt_cpm(pricing['final_price'])} CPM[/green]")
     console.print(f"\nRationale: {pricing['rationale']}")
 
 
@@ -212,6 +214,7 @@ def deal(
         console.print(result["response"])
     else:
         console.print(f"[yellow]{result['response']}[/yellow]")
+    _close_storage()
 
 
 @app.command()
@@ -484,9 +487,27 @@ def delete_operator_key(
     )
 
 
+def _close_storage() -> None:
+    """Close the storage the flow opened, so the CLI process can exit."""
+    from ...storage.factory import close_storage
+
+    try:
+        asyncio.run(close_storage())
+    except Exception:  # noqa: BLE001 - best-effort cleanup at exit
+        pass
+
+
 @app.command()
-def chat():
-    """Start interactive chat mode for buyer interactions."""
+def chat(
+    agency: Optional[str] = typer.Option(None, "--agency", "-a", help="Buyer agency ID"),
+    advertiser: Optional[str] = typer.Option(None, "--advertiser", help="Buyer advertiser ID"),
+    seat: Optional[str] = typer.Option(None, "--seat", help="Buyer DSP seat ID"),
+):
+    """Start interactive chat mode for buyer interactions.
+
+    Pass --agency/--advertiser/--seat to chat as that buyer (needed to
+    create deals; without one the buyer is anonymous and can only browse).
+    """
     from ...flows import DealRequestFlow
     from ...models.buyer_identity import BuyerContext, BuyerIdentity
 
@@ -499,9 +520,11 @@ def chat():
         )
     )
 
-    # Create anonymous buyer context (can be upgraded)
-    identity = BuyerIdentity()
-    context = BuyerContext(identity=identity, is_authenticated=False)
+    identity = BuyerIdentity(agency_id=agency, advertiser_id=advertiser, seat_id=seat)
+    context = BuyerContext(
+        identity=identity,
+        is_authenticated=any([agency, advertiser, seat]),
+    )
 
     while True:
         try:
@@ -537,6 +560,8 @@ def chat():
         except KeyboardInterrupt:
             console.print("\n[yellow]Goodbye![/yellow]")
             break
+
+    _close_storage()
 
 
 def main():

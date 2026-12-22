@@ -14,6 +14,7 @@ from typing import Any, Optional
 
 from ...flows import DealRequestFlow
 from ...models.buyer_identity import AccessTier, BuyerContext, BuyerIdentity
+from ...models.currency import format_price, format_price_range, seller_currency
 from ...models.session import Session, SessionStatus
 
 
@@ -430,7 +431,7 @@ class ChatInterface:
                 "text": (
                     "I'd be happy to negotiate! "
                     "Please include the price you'd like to offer "
-                    '(e.g., "How about $25 CPM?").'
+                    f'(e.g., "How about {format_price(25, seller_currency(), 0)} CPM?").'
                 ),
                 "type": "negotiation",
             }
@@ -514,7 +515,7 @@ class ChatInterface:
 
     @staticmethod
     def _extract_price(message: str) -> Optional[float]:
-        """Extract a dollar price from a message string."""
+        """Extract a price from a message string, in the seller currency."""
         import re
 
         # Match patterns like "$25", "$25.50", "25 CPM", "25.50 cpm"
@@ -522,6 +523,8 @@ class ChatInterface:
             r"\$(\d+(?:\.\d+)?)",  # $25 or $25.50
             r"(\d+(?:\.\d+)?)\s*(?:cpm|CPM)",  # 25 CPM
             r"(\d+(?:\.\d+)?)\s*(?:dollars?)",  # 25 dollars
+            # "25 GBP": how this chat writes prices on a non-USD seller
+            rf"(\d+(?:\.\d+)?)\s*(?i:{seller_currency()})\b",
         ]
         for pattern in patterns:
             match = re.search(pattern, message)
@@ -545,10 +548,14 @@ class ChatInterface:
         """
         from ...models.negotiation import NegotiationAction
 
+        currency = seller_currency()
+        buyer_price = format_price(round_result.buyer_price, currency)
+        seller_price = format_price(round_result.seller_price, currency)
+
         action = round_result.action
         if action == NegotiationAction.ACCEPT:
             return (
-                f"**Deal!** We accept your offer of **${round_result.buyer_price:.2f} CPM**.\n\n"
+                f"**Deal!** We accept your offer of **{buyer_price} CPM**.\n\n"
                 f"Would you like me to generate a Deal ID for DSP activation?"
             )
         elif action == NegotiationAction.REJECT:
@@ -569,7 +576,7 @@ class ChatInterface:
             # buyer_rationale, never rationale: the internal rationale labels
             # the price as the floor and states the concession cap.
             return (
-                f"Here's our **best and final offer**: **${round_result.seller_price:.2f} CPM**.\n\n"
+                f"Here's our **best and final offer**: **{seller_price} CPM**.\n\n"
                 f"{round_result.buyer_rationale}\n\n"
                 f"This is the lowest we can go. Would you like to accept?"
             )
@@ -579,8 +586,8 @@ class ChatInterface:
             # the strategy, the round budget and (below floor) the floor.
             rounds_left = history.limits.max_rounds - round_result.round_number
             return (
-                f"We appreciate your offer of ${round_result.buyer_price:.2f} CPM. "
-                f"How about **${round_result.seller_price:.2f} CPM**?\n\n"
+                f"We appreciate your offer of {buyer_price} CPM. "
+                f"How about **{seller_price} CPM**?\n\n"
                 f"{round_result.buyer_rationale}\n\n"
                 f"{'We have room for further discussion.' if rounds_left > 1 else 'This is close to our limit.'}"
             )
@@ -592,19 +599,20 @@ class ChatInterface:
     ) -> dict[str, Any]:
         """Handle a pricing inquiry."""
         tier = context.effective_tier
+        currency = seller_currency()
 
         # Build pricing response based on tier
         if tier == AccessTier.PUBLIC:
-            text = """
+            text = f"""
 Here are our typical pricing ranges:
 
 | Inventory Type | Price Range |
 |----------------|-------------|
-| Display        | $10-15 CPM  |
-| Video          | $20-30 CPM  |
-| CTV            | $28-42 CPM  |
-| Mobile App     | $15-22 CPM  |
-| Native         | $8-12 CPM   |
+| Display        | {format_price_range(10, 15, currency)} CPM  |
+| Video          | {format_price_range(20, 30, currency)} CPM  |
+| CTV            | {format_price_range(28, 42, currency)} CPM  |
+| Mobile App     | {format_price_range(15, 22, currency)} CPM  |
+| Native         | {format_price_range(8, 12, currency)} CPM   |
 
 For exact pricing, please authenticate with your agency credentials.
 """
@@ -615,11 +623,11 @@ As a {tier.value} tier buyer, you receive a {discount}% discount from our standa
 
 | Inventory Type | Your Rate |
 |----------------|-----------|
-| Display        | ${12 * (1 - discount / 100):.2f} CPM |
-| Video          | ${25 * (1 - discount / 100):.2f} CPM |
-| CTV            | ${35 * (1 - discount / 100):.2f} CPM |
-| Mobile App     | ${18 * (1 - discount / 100):.2f} CPM |
-| Native         | ${10 * (1 - discount / 100):.2f} CPM |
+| Display        | {format_price(12 * (1 - discount / 100), currency)} CPM |
+| Video          | {format_price(25 * (1 - discount / 100), currency)} CPM |
+| CTV            | {format_price(35 * (1 - discount / 100), currency)} CPM |
+| Mobile App     | {format_price(18 * (1 - discount / 100), currency)} CPM |
+| Native         | {format_price(10 * (1 - discount / 100), currency)} CPM |
 
 Volume discounts are available for orders over 5M impressions.
 Ready to create a deal? Just let me know!

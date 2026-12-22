@@ -203,7 +203,9 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   requests get 401 `authentication_required`, as do the MCP write tools
   `request_quote` and `create_order`. Bulk, curated, migrate and deprecate
   (REST and MCP) and `GET /deals/{id}/buyer-status` are operator-only. A
-  session belongs to the key that opened it. Discovery, pricing and
+  session belongs to the key that opened it, and one opened without a key
+  is operator-only unless `ALLOW_ANONYMOUS_BUYER_WRITES` is set, so keyless
+  chat sessions no longer stay usable without a key. Discovery, pricing and
   media-kit search stay keyless; legacy `POST /deals` is left to #157.
   **Keyless writes fail on upgrade:** issue each buyer a key first
   (buyer-agent needs buyer-agent#161 or later) or set
@@ -309,6 +311,34 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   `temperature`, so `build_llm` omits `LLM_TEMPERATURE` for it, as it
   already does for the Opus 4.7+ manager default. The Bedrock examples
   are unchanged: Bedrock still serves Sonnet 4.5.
+- **Seller chat books real, stored deals.** `DealRequestFlow` (CLI `deal`
+  and `chat`, REST `/sessions`, AgentCore `chat`) minted its own deal ID
+  that was never stored (`GET /api/v1/deals/{id}` returned
+  `deal_not_found`), priced from a hardcoded table, and ignored the
+  requested volume and dates. It now resolves a real catalog product,
+  prices through `quote_service.get_pricing`, and books through
+  `quote_service.create_quote` and `deal_service.book_deal`, the same path
+  as `POST /api/v1/quotes` and `POST /api/v1/deals`. Volumes or dates that
+  can't be read safely are asked for instead of guessed, linear TV is
+  refused (it needs daypart, CPP and GRP terms), and a booking held for
+  seller approval is reported as held, with its quote and approval ids.
+  `POST /sessions` now sets the buyer tier with `_verified_buyer_context`,
+  so identity given only in the request body can browse but not book.
+  A deal booked in a session opened with an API key records that buyer as its
+  owner, so the buyer can cancel it and request makegoods and changes.
+  CLI `chat` takes `--agency`, `--advertiser` and `--seat`. Chat replies and
+  the CLI `catalog` and `price` commands show prices in the seller currency
+  (`13.50 GBP CPM`) instead of always `$`, and chat reads offers written that
+  way.
+- **Chat sessions belong to the API key that opened them.** Anyone could
+  list every session (`GET /sessions`), read it, post into it or close it
+  without a key, so anyone could have booked deals as that buyer now that
+  chat books real ones. Only the opening key or an operator key can now use
+  such a session; anyone else gets 404. `GET /sessions` requires a key and
+  returns the caller's own sessions (operators see all). Closing an unknown
+  session returns 404 instead of 200. **Client change:** send the key on
+  every session call, not only on `POST /sessions`. Sessions opened without
+  a key still work without one; they can browse but not book.
 - **MCP `create_package` packages are visible to buyers.** They were
   stored as `DRAFT` with no placements, so `list_packages` and the media
   kit never showed them. They are now created `ACTIVE`, as
@@ -535,6 +565,15 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   in logs and the stored negotiation history for audit. Engine pricing
   arithmetic (concession math, floor clamping, gap-split, acceptance
   conditions) is untouched.
+- `POST /discovery` and `POST /sessions` no longer trust a claimed buyer
+  tier. A caller with no API key that claims one (for example
+  `buyer_tier: "agency"`) now gets `public` pricing: price ranges instead
+  of exact tier CPMs, and a session not filed under the claimed buyer.
+  Tier pricing comes only from a seller-issued API key (or a
+  registry-verified `agent_url`), as on quotes and negotiation. Packages
+  and media-kit search already priced this way and now share the check.
+  **Prices change on upgrade:** keyless callers that claimed a tier now
+  see public prices; issue them an API key to keep tier pricing.
 
 ### Docs
 

@@ -62,8 +62,7 @@ async def _require_api_key_record(
     """FastAPI dependency: require a valid API key (any role).
 
     Builds on ``_get_optional_api_key_record`` (so test overrides of that
-    function apply here too) and rejects anonymous callers with 401. Use it
-    on buyer routes that create or change state.
+    function apply here too) and rejects anonymous callers with 401.
     """
     if record is None:
         raise HTTPException(
@@ -176,29 +175,6 @@ def _get_api_settings():
     return get_settings()
 
 
-async def _resolve_and_enforce_agent(
-    agent_url: Optional[str],
-) -> tuple[Optional[Any], Optional[Any]]:
-    """Resolve agent and enforce blocked status.
-
-    Returns (RegisteredAgent, AccessTier). Raises HTTPException 403
-    if the agent is blocked — zero data leakage.
-    """
-    if not agent_url:
-        return None, None
-
-    service = await _get_registry_service()
-    agent, tier = await service.resolve_agent_access(agent_url)
-
-    if agent and agent.is_blocked:
-        raise HTTPException(
-            status_code=403,
-            detail="Agent is blocked. Contact the seller operator for access.",
-        )
-
-    return agent, tier
-
-
 async def _verified_buyer_context(
     *,
     endpoint: str,
@@ -208,6 +184,7 @@ async def _verified_buyer_context(
     seat_id: Optional[str] = None,
     api_key_record: Optional[Any] = None,
     agent_url: Optional[str] = None,
+    audit_blocked_only: bool = False,
 ):
     """Build a BuyerContext with the trust-tier ceiling VERIFIED (EP-5.2).
 
@@ -234,6 +211,11 @@ async def _verified_buyer_context(
 
     Args:
         endpoint: Audit label for the calling path (e.g. "POST /api/v1/quotes").
+        audit_blocked_only: When True, persist the ``VerifiedTrust`` record
+            only for blocked agents (kept as security events); unknown,
+            registered, approved and preferred outcomes are not recorded.
+            Anonymous read-only routes pass True: any caller can send any
+            ``agent_url`` there, and each record is a new storage row.
     """
     from ...models.buyer_identity import AccessTier
     from ...storage.factory import get_storage
@@ -257,16 +239,18 @@ async def _verified_buyer_context(
             agent_url=agent_url,
         )
         # Persist the auditable verification outcome (fail-closed store).
-        store = TrustVerificationStore(await get_storage())
-        await store.record_verification(
-            verdict,
-            agent_url=agent_url,
-            claimed_tier=claimed_context.effective_tier.value,
-            effective_ceiling=tier.value if tier is not None else None,
-            endpoint=endpoint,
-        )
+        is_blocked = agent is not None and agent.is_blocked
+        if not audit_blocked_only or is_blocked:
+            store = TrustVerificationStore(await get_storage())
+            await store.record_verification(
+                verdict,
+                agent_url=agent_url,
+                claimed_tier=claimed_context.effective_tier.value,
+                effective_ceiling=tier.value if tier is not None else None,
+                endpoint=endpoint,
+            )
 
-        if agent is not None and agent.is_blocked:
+        if is_blocked:
             raise HTTPException(
                 status_code=403,
                 detail="Agent is blocked. Contact the seller operator for access.",
