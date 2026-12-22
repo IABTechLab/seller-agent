@@ -582,7 +582,6 @@ class TestSessionBuyerIsVerified:
     """A session books real deals, so its buyer is verified like POST /api/v1/deals."""
 
     async def _session_context(self, monkeypatch, api_key_record, **body):
-        from ad_seller.interfaces.api import deps
         from ad_seller.interfaces.api.routers import sessions
         from ad_seller.interfaces.api.schemas import CreateSessionRequest
         from ad_seller.services import session_service
@@ -593,11 +592,7 @@ class TestSessionBuyerIsVerified:
             captured["context"] = buyer_context
             return {"session_id": "s-1"}
 
-        async def no_registry(agent_url):
-            return None, None
-
         monkeypatch.setattr(session_service, "create_session", fake_create_session)
-        monkeypatch.setattr(deps, "_resolve_and_enforce_agent", no_registry)
         await sessions.create_session(CreateSessionRequest(**body), api_key_record=api_key_record)
         return captured["context"]
 

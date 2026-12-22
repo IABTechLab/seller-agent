@@ -28,7 +28,7 @@ def _may_see_terms(api_key_record: Any) -> bool:
 @router.post("/api/v1/orders", tags=["Orders"])
 async def create_order(
     request: CreateOrderRequest,
-    api_key_record: Any = Depends(deps._get_optional_api_key_record),
+    api_key_record: Any = Depends(deps._buyer_write_api_key_record),
 ):
     """Create a new order and persist its state machine."""
     return await order_service.create_order(

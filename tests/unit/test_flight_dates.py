@@ -290,6 +290,8 @@ class TestCreateQuoteFlightDates:
 # =============================================================================
 
 
+# Keyless quote requests take the anonymous PUBLIC-tier path, which is opt-in.
+@pytest.mark.usefixtures("anonymous_buyer_writes")
 class TestQuoteEndpointFlightDates:
     async def _post(self, client, mock_storage, **fields):
         body = {"product_id": "disp-1", "deal_type": "PD", "impressions": 100_000}

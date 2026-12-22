@@ -470,6 +470,7 @@ class TestCreateOrderForDeal:
         assert (await storage.get_deal("DEMO-OLD"))["order_id"] == first.json()["order_id"]
         assert len(await _orders(storage)) == 1
 
+    @pytest.mark.usefixtures("anonymous_buyer_writes")
     async def test_order_named_by_deal_before_linking_is_found(self, client, storage):
         await storage.set_deal("DEMO-PRE", {"deal_id": "DEMO-PRE", "status": "confirmed"})
         await storage.set_order(
@@ -568,6 +569,7 @@ class TestChangeRequestByDeal:
         assert resp.status_code == 404
         assert resp.json()["detail"]["error"] == "order_not_found"
 
+    @pytest.mark.usefixtures("anonymous_buyer_writes")
     async def test_neither_order_nor_deal_is_422(self, client, storage):
         resp = await client.post("/api/v1/change-requests", json=self._body())
         assert resp.status_code == 422
@@ -598,6 +600,7 @@ class TestWhoSeesTerms:
         created = (await client.post("/api/v1/orders", json={"deal_id": deal_id})).json()
         return [listed, one, by_deal["orders"][0], created]
 
+    @pytest.mark.usefixtures("anonymous_buyer_writes")
     @pytest.mark.parametrize("caller", ["anonymous", "buyer"])
     async def test_no_terms_without_operator_key(self, client, storage, caller):
         deal_id = await _book_quote(client, storage)
@@ -619,6 +622,7 @@ class TestWhoSeesTerms:
 
         assert [r["terms"]["budget"] for r in reads] == [141_300.0] * 4
 
+    @pytest.mark.usefixtures("anonymous_buyer_writes")
     async def test_new_order_for_deal_has_no_terms_without_operator(self, client, storage):
         await storage.set_deal(
             "DEMO-NOORDER",

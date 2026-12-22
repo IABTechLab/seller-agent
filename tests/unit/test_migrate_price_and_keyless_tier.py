@@ -95,6 +95,8 @@ async def _quote(client, mock_storage, trust_status, headers=None):
             return await c.post("/api/v1/quotes", json=_quote_body("k-1"), headers=headers or {})
 
 
+# Keyless quote requests take the anonymous PUBLIC-tier path, which is opt-in.
+@pytest.mark.usefixtures("anonymous_buyer_writes")
 class TestKeylessCallerNamingTrustedAgent:
     @pytest.mark.parametrize(
         "status", [TrustStatus.PREFERRED, TrustStatus.APPROVED, TrustStatus.REGISTERED]

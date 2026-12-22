@@ -47,15 +47,21 @@ async def _owned_session(session_id: str, api_key_record: Any) -> None:
     """Allow the key that opened the session or an operator key; 404 otherwise.
 
     Chat books real deals for the session's buyer, so holding a session id
-    is not enough. A session opened without a key has no owner and is open
-    to anyone who has its id. Not-yours reads as 404, the same as a missing
-    session.
+    is not enough. A session opened without a key (anonymously, before keys
+    were required or with ALLOW_ANONYMOUS_BUYER_WRITES) has no owner. It is
+    operator-only, unless ALLOW_ANONYMOUS_BUYER_WRITES is on, in which case
+    any caller the route admits may use it. Not-yours reads as 404, the same
+    as a missing session.
     """
     data = await session_service.get_session_record(session_id)
     if data is None:
         raise HTTPException(status_code=404, detail="Session not found")
-    if deps._is_operator(api_key_record) or not _opened_with_key(data):
+    if deps._is_operator(api_key_record):
         return
+    if not _opened_with_key(data):
+        if deps._get_api_settings().allow_anonymous_buyer_writes:
+            return
+        raise HTTPException(status_code=404, detail="Session not found")
     if not _key_owns(data, api_key_record):
         raise HTTPException(status_code=404, detail="Session not found")
 
@@ -63,9 +69,9 @@ async def _owned_session(session_id: str, api_key_record: Any) -> None:
 @router.post("/sessions", tags=["Sessions"])
 async def create_session(
     request: CreateSessionRequest,
-    api_key_record=Depends(deps._get_optional_api_key_record),
+    api_key_record=Depends(deps._buyer_write_api_key_record),
 ):
-    """Create a new buyer conversation session."""
+    """Create a new buyer conversation session (API key required)."""
     # The session's buyer context drives tier pricing in chat answers, so
     # self-asserted identity floors to PUBLIC unless a seller-issued key or
     # a registry-verified agent backs it.
@@ -111,7 +117,7 @@ async def list_sessions(
 @router.get("/sessions/{session_id}", tags=["Sessions"])
 async def get_session(
     session_id: str,
-    api_key_record=Depends(deps._get_optional_api_key_record),
+    api_key_record=Depends(deps._buyer_write_api_key_record),
 ):
     """Get session details and conversation history (owner or operator)."""
     await _owned_session(session_id, api_key_record)
@@ -122,7 +128,7 @@ async def get_session(
 async def send_session_message(
     session_id: str,
     body: SessionMessageRequest,
-    api_key_record=Depends(deps._get_optional_api_key_record),
+    api_key_record=Depends(deps._buyer_write_api_key_record),
 ):
     """Send a message within a session and get a response (owner or operator)."""
     await _owned_session(session_id, api_key_record)
@@ -132,7 +138,7 @@ async def send_session_message(
 @router.post("/sessions/{session_id}/close", tags=["Sessions"])
 async def close_session_endpoint(
     session_id: str,
-    api_key_record=Depends(deps._get_optional_api_key_record),
+    api_key_record=Depends(deps._buyer_write_api_key_record),
 ):
     """Close a session (owner or operator)."""
     await _owned_session(session_id, api_key_record)

@@ -180,7 +180,7 @@ curl -X POST -H "Authorization: Bearer <key>" \
   https://seller.example.com/sessions/{session_id}/close
 ```
 
-Send the key that opened the session on every call. For any other key, or none, the session reads as 404.
+Send the key that opened the session on every call. For any other key the session reads as 404, and without a key the call gets 401.
 
 ## Step 5: Post-Deal Management
 
