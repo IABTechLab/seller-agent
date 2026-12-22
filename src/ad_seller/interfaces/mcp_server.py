@@ -1190,7 +1190,7 @@ async def set_approval_gates(
     changed. Otherwise the settings apply at once to the server process that
     handles this call, and are saved to .env where that is possible. The
     reply says, per setting, whether it was saved and whether it will
-    survive a restart."""
+    survive a restart, and warns if gates are enabled with no flow selected."""
     denied = await _deny_unless_operator()
     if denied:
         return denied
@@ -1219,6 +1219,14 @@ async def set_approval_gates(
         )
 
     warnings = [c["warning"] for c in changes if c.get("warning")]
+    # Exact names, as the flows match them: a stray space or old name gates nothing.
+    selected = _get_settings().approval_required_flows.split(",")
+    if enabled and not any(f in APPROVAL_FLOWS for f in selected):
+        warnings.append(
+            "Approval gates are enabled but no known flow is selected, so this setting holds "
+            "nothing for approval. Call again with required_flows set to one or more of: "
+            f"{', '.join(APPROVAL_FLOWS)}."
+        )
     return json.dumps(
         {
             "status": "updated",
@@ -1946,7 +1954,7 @@ def _apply_setting(env_key: str, attr: str, value: Any) -> dict[str, Any]:
             "it reverts on restart. Set it in the deployment's environment to keep it."
         )
         return result
-    if env_key in os.environ and os.environ[env_key] != text:
+    if env_key in os.environ and not _env_value_matches(attr, os.environ[env_key], value):
         result["warning"] = (
             f"{env_key} applies now and was saved to .env, but the process environment sets "
             f"it to '{os.environ[env_key]}', which wins on restart. Change it in the "
@@ -1955,11 +1963,29 @@ def _apply_setting(env_key: str, attr: str, value: Any) -> dict[str, Any]:
     return result
 
 
+def _env_value_matches(attr: str, raw: str, value: Any) -> bool:
+    """Whether Settings would read ``raw`` as ``value`` (``True`` and ``1`` are both true)."""
+    from pydantic import TypeAdapter, ValidationError
+
+    from ..config import Settings
+
+    try:
+        return TypeAdapter(Settings.model_fields[attr].annotation).validate_python(raw) == value
+    except ValidationError:
+        return False
+
+
 def _update_env(key: str, value: str) -> None:
-    """Update or add a key in the .env file."""
+    """Update or add a key in the .env file that Settings loads.
+
+    Settings searches up from the working directory, so that file can be in a
+    parent; a new one in the working directory would hide it on restart.
+    """
     from pathlib import Path
 
-    env_path = Path(".env")
+    from dotenv import find_dotenv
+
+    env_path = Path(find_dotenv(usecwd=True) or ".env")
     lines = []
     found = False
 
