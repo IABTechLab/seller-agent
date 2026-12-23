@@ -223,7 +223,7 @@ async def _resume_ssp_distribution(request, response):
     waiting on a dsp_id. On approval, the human's selected_dsp_id
     (response.modifications) is applied and create_deal() finally runs.
     """
-    from ..clients.ssp_base import SSPDealOutcomeUnknownError
+    from ..clients.ssp_base import SSPAuthenticationError, SSPDealOutcomeUnknownError
     from ..clients.ssp_factory import build_ssp_registry
     from ..events.models import ApprovalStatus
 
@@ -243,7 +243,17 @@ async def _resume_ssp_distribution(request, response):
     create_request = _build_dsp_resolution_create_request(request, response.modifications)
 
     registry = build_ssp_registry()
-    ssp = registry.get_client(request.flow_state_snapshot["ssp_name"])
+    ssp_name = request.flow_state_snapshot["ssp_name"]
+    try:
+        ssp = registry.get_client(ssp_name)
+    except KeyError:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"SSP '{ssp_name}' is not configured, so approval {request.approval_id} cannot "
+                "be resumed yet. Check the SSP's settings and the startup logs."
+            ),
+        )
 
     def _success(result) -> dict[str, Any]:
         return {
@@ -296,6 +306,9 @@ async def _resume_ssp_distribution(request, response):
     except SSPDealOutcomeUnknownError as exc:
         # The deal may exist in the SSP; resuming again re-checks it instead of re-creating.
         await _transition_approval(request, ApprovalStatus.OUTCOME_UNKNOWN)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except SSPAuthenticationError as exc:
+        await _transition_approval(request, ApprovalStatus.APPROVED)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except asyncio.CancelledError:
         await _transition_approval(request, ApprovalStatus.OUTCOME_UNKNOWN)
