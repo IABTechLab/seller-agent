@@ -294,6 +294,7 @@ class TestResumeSSPDistribution:
     def _created_deal(self):
         created_deal = MagicMock()
         created_deal.deal_id = "EXT-DEAL-001"
+        created_deal.external_deal_id = "deal-1"
         created_deal.ssp_name = "Index Exchange"
         created_deal.ssp_type = SSPType.INDEX_EXCHANGE
         created_deal.status = MagicMock(value="active")
@@ -336,6 +337,7 @@ class TestResumeSSPDistribution:
 
         created_deal = MagicMock()
         created_deal.deal_id = "EXT-DEAL-001"
+        created_deal.external_deal_id = "deal-1"
         created_deal.ssp_name = "Index Exchange"
         created_deal.ssp_type = SSPType.INDEX_EXCHANGE
         created_deal.status = MagicMock(value="active")

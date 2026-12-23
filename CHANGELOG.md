@@ -6,6 +6,12 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Added
 
+- `POST /approvals/{approval_id}/release`, operator only, for an SSP approval
+  left `consumed` by a resume that never finished. It moves to
+  `outcome_unknown`, so the next resume checks the SSP before any new create.
+  Consumed approvals now record `ssp_deal_id` and `external_deal_id`, and two
+  concurrent decisions on one approval can no longer both succeed (#205).
+
 - `POST /api/v1/deals/{deal_id}/cancel`, `POST /api/v1/deals/{deal_id}/makegoods`
   and `GET /api/v1/deals/{deal_id}/makegoods`, for the booking buyer or the
   operator. The booking buyer is recorded on the deal as the full identity of
