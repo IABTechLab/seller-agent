@@ -157,7 +157,7 @@ class TestDealPerformanceRealGAMData:
 
 
 class TestDealPerformanceFallbacks:
-    """Behavior preserved from main: placeholder only when GAM can't answer."""
+    """Placeholder only when there is nothing in GAM to ask about."""
 
     async def test_placeholder_when_gam_not_configured(self):
         deals = {"DEMO-AAA": {"deal_id": "DEMO-AAA", "gam_order_id": "111"}}
@@ -191,11 +191,24 @@ class TestDealPerformanceFallbacks:
         assert perf["impressions_served"] == 0
         assert perf["impressions_available"] == 1000000
 
-    async def test_gam_error_falls_back_to_placeholder(self):
-        """A GAM outage must not 500 the buyer-facing endpoint."""
+    @pytest.mark.parametrize("failure", ["raises", "report_error", "line_items_error"])
+    async def test_gam_error_is_reported_not_shown_as_zero_delivery(self, failure):
+        """get_delivery_report returns most GAM errors inside the report, beside zeros."""
+        from fastapi import HTTPException
+
         deals = {"DEMO-AAA": {"deal_id": "DEMO-AAA", "gam_order_id": "111"}}
-        gam = MagicMock()
-        gam.connect = MagicMock(side_effect=RuntimeError("GAM unreachable"))
+        report = {
+            "orders": [{"order_id": "111", "line_items": []}],
+            "report_rows": [],
+            "summary": {"impressions": 0, "clicks": 0, "revenue_usd": 0},
+        }
+        if failure == "report_error":
+            report["report_rows"] = [{"error": "secret GAM detail"}]
+        elif failure == "line_items_error":
+            report["orders"][0]["line_items_error"] = "secret GAM detail"
+        gam = _mock_gam_client({"111": report})
+        if failure == "raises":
+            gam.connect.side_effect = RuntimeError("secret GAM detail")
 
         with (
             patch(
@@ -204,11 +217,35 @@ class TestDealPerformanceFallbacks:
             ),
             patch("ad_seller.config.get_settings", return_value=_gam_settings()),
             patch("ad_seller.clients.gam_soap_client.GAMSoapClient", return_value=gam),
+            pytest.raises(HTTPException) as exc,
+        ):
+            await deal_service.get_deal_performance("DEMO-AAA")
+
+        assert exc.value.status_code == 502
+        assert exc.value.detail["error"] == "delivery_report_unavailable"
+        assert "secret" not in str(exc.value.detail)  # buyers can read this
+
+    async def test_trafficked_deal_with_no_delivery_yet_is_still_zero(self):
+        deals = {"DEMO-AAA": {"deal_id": "DEMO-AAA", "gam_order_id": "111"}}
+        report = {
+            **REPORT_ORDER_111,
+            "summary": {"impressions": 0, "clicks": 0, "revenue_usd": 0.0},
+        }
+        with (
+            patch(
+                "ad_seller.storage.factory.get_storage",
+                return_value=_mock_storage_with_deals(deals),
+            ),
+            patch("ad_seller.config.get_settings", return_value=_gam_settings()),
+            patch(
+                "ad_seller.clients.gam_soap_client.GAMSoapClient",
+                return_value=_mock_gam_client({"111": report}),
+            ),
         ):
             perf = await deal_service.get_deal_performance("DEMO-AAA")
 
-        assert perf["impressions_available"] == 1000000
-        assert perf["impressions_served"] == 0
+        assert perf["delivery_pacing"] == "not_started"
+        assert perf["impressions_available"] == 500000
 
     async def test_unknown_deal_404s(self):
         from fastapi import HTTPException
