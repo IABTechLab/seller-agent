@@ -1,51 +1,23 @@
-# Contributing to seller-agent
+# Contribution Terms (IPR)
 
-Thanks for contributing! Beyond the usual test/lint expectations enforced by
-CI, this repository enforces a hygiene policy designed to keep internal
-tooling references and credentials out of a public codebase.
+**Read this before filing any issues and Pull Requests..**
 
-## One-time setup after cloning
+By submitting a contribution to this repository (including a pull request, issue, comment, or other material), you agree, on behalf of yourself and any entity you represent, that:
 
-```bash
-./scripts/setup-hooks.sh
-```
+**(a) Copyright.** Your contribution is licensed to IAB Tech Lab under the license as described in LICENSE file in this repository. For example, it is Creative Commons Attribution 3.0 or 4.0 License for specifications and guidance documents and for software code in the repository, the Apache License 2.0, and may be used, modified, and made available to the public under that license.
 
-This points `core.hooksPath` at the committed `.githooks/` directory, enabling
-the guardrails below locally. CI enforces the same rules
-(`.github/workflows/hygiene.yml`), so running the setup script just saves you a
-failed CI round-trip.
+**(b) Patents.** You grant IAB Tech Lab and each implementer of the this Specification and/or Software a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable license under any patent claims owned or controlled by you or your affiliates that are necessarily infringed by implementing the portions of the Specification that incorporate your contribution, to make, have made, use, sell, offer to sell, import, and otherwise distribute implementations of the Specification and /or Software. This license terminates as to any party that asserts a patent infringement claim against an implementation of the Specification.
 
-Optionally install [gitleaks](https://github.com/gitleaks/gitleaks)
-(`brew install gitleaks`) so the pre-commit hook can scan staged changes for
-secrets locally; if it is not installed the hook warns and CI still scans.
+**(c) Authority.** You have the right to submit the contribution and grant these licenses, including, if you are contributing on behalf of your employer, your employer's authorization.
 
-## Repository hygiene policy
+**(d) IAB Tech Lab members.** If you are an IAB Tech Lab member, your contributions remain subject to the [IAB Tech Lab IPR Policy,](https://iabtechlab.com/ipr-iab-techlab/acknowledge-ipr/) which controls in the event of any conflict with these terms.
 
-This is a public repository. The following must never appear here:
+If you cannot agree to these terms, please do not submit a contribution and contact support@iabtechlab.com instead.
 
-1. **Internal tracker IDs in commit messages.** No `ar-*` bead IDs (internal
-   Agent Range issue tracker) — ever. `bead:` trailers are allowed only for
-   this repo's own public prefix: `seller-*`.
-2. **Session URLs.** No `Claude-Session:` trailers or other internal AI-session
-   URLs in commit messages.
-3. **Issue-tracker data files.** Nothing under `.beads/` may be committed.
-4. **Real secrets as env defaults.** Never ship a real credential as a
-   `${VAR:-default}` fallback in compose files, env files, or scripts. Use
-   fail-fast `${VAR:?}` syntax, or an obvious placeholder such as
-   `change-me-in-production`. The pre-commit hook blocks defaults that look
-   secret-like (long, mixed-case, digits/symbols) when the variable name
-   suggests a credential (`secret`, `token`, `key`, `passw*`).
-5. **Secrets in general.** gitleaks runs on staged changes locally (when
-   installed) and on every push/PR range in CI. For a confirmed false
-   positive, add a `# gitleaks:allow` comment on the flagged line.
+Licensing of the repository:  Full terms are described in LICENSE
 
-### How CI applies the commit-message policy
+**Do not file anything you consider confidential. This repository is public. Rate cards, deal terms, client names and inventory data filed here are public the moment you press submit. Anonymise your examples.**
 
-The `hygiene` workflow checks only the incoming commit range (PR base..head,
-or the pushed range) — historical commits on `main` are not re-scanned.
-Within the range, merge commits and commits created before the policy was
-introduced (2026-07-21) generate warnings rather than failures, so a
-long-lived branch or a merge from old history cannot make your PR fail
-retroactively. All other commits in the range fail the build on violations;
-fix them with `git commit --amend` or `git rebase -i` and force-push your
-branch.
+## Code of conduct
+
+Participation is governed by CODE_OF_CONDUCT.md. Debate the specification, not the people commenting on it.
