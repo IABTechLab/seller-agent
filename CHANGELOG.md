@@ -250,6 +250,12 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- Placeholder seller identity no longer reaches buyers (#210). The agent card
+  names the publisher from sellers.json or `SELLER_ORGANIZATION_NAME`, else
+  `SELLER_DOMAIN`, else `SELLER_AGENT_NAME`, never `Default Publisher`.
+  `DEALS_API_MCP_SELLER_ORIGIN` now defaults to `SELLER_DOMAIN`; with neither
+  set, the `deals_api_mcp` connector is not registered.
+
 - A booking that fails after claiming its quote (#204) now logs a warning
   when the quote can't be returned to `available` because it changed in the
   meantime. The warning names the quote and deal and gives the stored

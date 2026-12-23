@@ -28,7 +28,7 @@ When `SELLERS_JSON_PATH` is set, the entry whose `seller_id` is `SELLER_ORGANIZA
 
 Without a sellers.json entry, `seller_type` comes from `SELLER_TYPE`. `complete` is `1` only when the seller type is `PUBLISHER`: the chain behind an `INTERMEDIARY` or `BOTH` seller isn't known here, and when neither sellers.json nor `SELLER_TYPE` says what the seller is, the chain isn't claimed complete either (`complete: 0`, `seller_type: null`, `is_direct: false`). A publisher without a sellers.json sets `SELLER_TYPE=PUBLISHER`. An invalid `SELLER_TYPE` stops the seller at startup.
 
-The node's `name` comes from sellers.json or `SELLER_ORGANIZATION_NAME`. While `SELLER_ORGANIZATION_NAME` is still its default (`Default Publisher`), it is a placeholder and is left out.
+The node's `name` comes from sellers.json or `SELLER_ORGANIZATION_NAME`. While `SELLER_ORGANIZATION_NAME` is still its default (`Default Publisher`), it is a placeholder and is left out. The agent card's `provider.name` uses the same name, falling back to `SELLER_DOMAIN` and then `SELLER_AGENT_NAME`.
 
 Until both `SELLER_DOMAIN` and `SELLER_ORGANIZATION_ID` are set, deals carry no `schain`, the supply-chain response has an empty `schain`, and a warning is logged at startup. A placeholder identity is never published. An invalid `SELLER_DOMAIN` (for example `https://pub.example/`) stops the seller at startup.
 
