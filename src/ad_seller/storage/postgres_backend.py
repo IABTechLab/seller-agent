@@ -45,6 +45,7 @@ class PostgresBackend(StorageBackend):
             dsn=self._dsn,
             min_size=self._pool_min,
             max_size=self._pool_max,
+            init=self._init_connection,
         )
 
         async with self._pool.acquire() as conn:
@@ -60,6 +61,13 @@ class PostgresBackend(StorageBackend):
                 ON kv_store (expires_at)
                 WHERE expires_at IS NOT NULL
             """)
+
+    @staticmethod
+    async def _init_connection(conn: Any) -> None:
+        # asyncpg returns JSONB as raw text unless a codec is registered.
+        await conn.set_type_codec(
+            "jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog"
+        )
 
     async def disconnect(self) -> None:
         """Close the connection pool."""
@@ -87,16 +95,12 @@ class PostgresBackend(StorageBackend):
                 await conn.execute("DELETE FROM kv_store WHERE key = $1", key)
                 return None
 
-            # asyncpg returns JSONB as native Python objects
             return row["value"]
 
     async def set(self, key: str, value: Any, ttl: Optional[int] = None) -> None:
         """Store a value with optional TTL (seconds)."""
         self._ensure_pool()
         expires_at = time.time() + ttl if ttl else None
-
-        # asyncpg needs the value as a JSON string for JSONB parameter binding
-        json_value = json.dumps(value)
 
         async with self._pool.acquire() as conn:
             await conn.execute(
@@ -107,12 +111,12 @@ class PostgresBackend(StorageBackend):
                 SET value = EXCLUDED.value, expires_at = EXCLUDED.expires_at
                 """,
                 key,
-                json_value,
+                value,
                 expires_at,
             )
 
     async def compare_and_set(self, key: str, expected: Any, value: Any) -> bool:
-        # Bind serialized values as text so custom JSONB codecs cannot encode them twice.
+        # Bind serialized values as text so the JSONB codec cannot encode them twice.
         self._ensure_pool()
         async with self._pool.acquire() as conn:
             result = await conn.execute(
