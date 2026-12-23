@@ -48,6 +48,18 @@ async def atomic_backends(request, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("value", [{"a": 1}, [1, {"b": None}], "text", 2.5, True])
+async def test_get_returns_the_type_that_was_set(atomic_backends, value):
+    first, second = atomic_backends
+    key = f"quote:roundtrip-test-{uuid4()}"
+    try:
+        await first.set(key, value)
+        assert await second.get(key) == value
+    finally:
+        await first.delete(key)
+
+
+@pytest.mark.asyncio
 async def test_compare_and_set_has_one_winner_and_preserves_ttl(atomic_backends):
     first, second = atomic_backends
     key = f"approval:cas-test-{uuid4()}"
@@ -63,9 +75,6 @@ async def test_compare_and_set_has_one_winner_and_preserves_ttl(atomic_backends)
         )
         assert sorted(results) == [False, True]
         stored = await first.get(key)
-        # Current PostgreSQL get() returns raw JSON with asyncpg's default codec.
-        if isinstance(stored, str):
-            stored = json.loads(stored)
         assert stored["status"] == "consumed"
         assert not await second.compare_and_set(key, expected, {"status": "approved"})
         await asyncio.sleep(1.1)
@@ -92,7 +101,7 @@ async def test_postgres_compare_and_set_with_native_json_codec():
             await conn.set_type_codec(
                 "jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog"
             )
-            # Seed directly: current set() assumes the default asyncpg codec.
+            # Seed directly, independent of set().
             await conn.execute(
                 "INSERT INTO kv_store (key, value) VALUES ($1, $2::text::jsonb)",
                 key,
@@ -116,8 +125,6 @@ async def test_set_if_absent_has_one_winner_and_replaces_only_expired(atomic_bac
         )
         assert sum(wins) == 1
         stored = await second.get(key)
-        if isinstance(stored, str):
-            stored = json.loads(stored)
         assert stored == {"claim": wins.index(True)}
         assert not await first.set_if_absent(key, {"claim": "late"})
         await asyncio.sleep(1.1)
@@ -128,9 +135,7 @@ async def test_set_if_absent_has_one_winner_and_replaces_only_expired(atomic_bac
 
 
 @pytest.mark.asyncio
-async def test_update_atomically_keeps_every_concurrent_append(
-    atomic_backends, raw_json_reads_xfail
-):
+async def test_update_atomically_keeps_every_concurrent_append(atomic_backends):
     first, second = atomic_backends
     key = f"verified_trust_index:append-test-{uuid4()}"
     try:
@@ -143,18 +148,6 @@ async def test_update_atomically_keeps_every_concurrent_append(
         assert sorted(await first.get(key)) == list(range(20))
     finally:
         await first.delete(key)
-
-
-@pytest.fixture
-def raw_json_reads_xfail(request):
-    if request.node.callspec.params.get("atomic_backends") in {"postgres", "hybrid"}:
-        request.applymarker(
-            pytest.mark.xfail(
-                reason="PostgresBackend.get returns raw JSON text until #108 registers "
-                "the JSONB codec, so the read value never equals the stored one",
-                strict=True,
-            )
-        )
 
 
 @pytest.mark.asyncio

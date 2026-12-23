@@ -250,6 +250,11 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- The PostgreSQL storage backend returned every stored value as raw JSON text,
+  so reads through `STORAGE_TYPE=postgres` or `hybrid` failed. `get` now
+  returns the same Python types as SQLite and Redis. No data migration is
+  needed (#195).
+
 - A booking that fails after claiming its quote (#204) now logs a warning
   when the quote can't be returned to `available` because it changed in the
   meantime. The warning names the quote and deal and gives the stored
