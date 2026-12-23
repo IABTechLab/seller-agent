@@ -66,6 +66,7 @@ quote returns `pricing_verified: false` by design. See
 | GET | `/approvals/{approval_id}` | Get a specific approval request and its response |
 | POST | `/approvals/{approval_id}/decide` | Submit a human decision for a pending approval |
 | POST | `/approvals/{approval_id}/resume` | Resume a flow after an approval decision has been submitted |
+| POST | `/approvals/{approval_id}/release` | Release a consumed SSP approval whose create never finished (operator only) |
 
 ## Sessions
 

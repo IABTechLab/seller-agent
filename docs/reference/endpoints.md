@@ -6,7 +6,7 @@
 Routes registered on the FastAPI application
 (`ad_seller.interfaces.api.main:app`), enumerated from the router table.
 
-**Total: 92 endpoints**
+**Total: 93 endpoints**
 
 | Method | Path | Handler |
 | --- | --- | --- |
@@ -61,6 +61,7 @@ Routes registered on the FastAPI application
 | `GET` | `/approvals` | `list_pending_approvals` |
 | `GET` | `/approvals/{approval_id}` | `get_approval` |
 | `POST` | `/approvals/{approval_id}/decide` | `decide_approval` |
+| `POST` | `/approvals/{approval_id}/release` | `release_approval` |
 | `POST` | `/approvals/{approval_id}/resume` | `resume_flow` |
 | `GET` | `/auth/api-keys` | `list_api_keys` |
 | `POST` | `/auth/api-keys` | `create_api_key` |

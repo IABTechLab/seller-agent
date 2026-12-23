@@ -166,8 +166,9 @@ class ApprovalGate:
         # Check expiration
         if request.expires_at and datetime.utcnow() > request.expires_at:
             request.status = ApprovalStatus.TIMED_OUT
-            await self._storage.set(
+            await self._storage.compare_and_set(
                 f"approval:{approval_id}",
+                data,
                 request.model_dump(mode="json"),
             )
             raise ValueError(f"Approval {approval_id} has expired")
@@ -188,11 +189,14 @@ class ApprovalGate:
         else:
             request.status = ApprovalStatus.REJECTED
 
-        # Persist
-        await self._storage.set(
+        # Persist. Only the caller that moves the request out of pending writes a
+        # response, so a concurrent decision or resume cannot be overwritten.
+        if not await self._storage.compare_and_set(
             f"approval:{approval_id}",
+            data,
             request.model_dump(mode="json"),
-        )
+        ):
+            raise ValueError(f"Approval {approval_id} already resolved by a concurrent request")
         await self._storage.set(
             f"approval_response:{approval_id}",
             response.model_dump(mode="json"),
