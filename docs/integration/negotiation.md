@@ -154,3 +154,14 @@ The negotiation engine emits three event types:
 - `negotiation.started` --- When the first counter-offer creates a new negotiation
 - `negotiation.round` --- After each round, with round number, action, and prices
 - `negotiation.concluded` --- When the negotiation reaches `accepted` or `rejected` status
+
+## Negotiation ownership
+
+Use a seller-issued buyer API key for negotiation status, counters, accepts
+and rejects. A replacement key must have the same agency, advertiser and seat.
+The seller checks this identity before returning a stored response. Sharing
+an advertiser or a pricing key does not grant access.
+
+A proposal or quote without a verified owner cannot establish ownership
+from a request body or a newly supplied quote. If a legacy negotiation
+returns 404, start again with a new proposal or quote under the buyer's key.

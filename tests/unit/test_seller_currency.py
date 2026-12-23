@@ -77,6 +77,21 @@ def client():
     app.dependency_overrides.clear()
 
 
+@pytest.fixture
+def negotiation_client(client, mock_storage):
+    from types import SimpleNamespace
+
+    app.dependency_overrides[_get_optional_api_key_record] = lambda: SimpleNamespace(
+        identity=BuyerIdentity(agency_id="currency-buyer")
+    )
+    owner = {"negotiation_owner": "agency:currency-buyer"}
+    mock_storage._store["quote_history:qt-any"] = owner
+    mock_storage.get_proposal = AsyncMock(
+        side_effect=lambda pid: owner if pid == "prop-1" else None
+    )
+    return client
+
+
 def _product(product_id="disp-1", base_cpm=12.0, floor_cpm=8.0, inventory_type="display"):
     return ProductDefinition(
         product_id=product_id,
@@ -667,7 +682,7 @@ class TestBuyerAmountCurrency:
         assert resp.status_code == 422
 
     async def test_negotiation_price_in_other_currency_is_rejected(
-        self, seller_currency, client, mock_storage
+        self, seller_currency, negotiation_client, mock_storage
     ):
         body = {
             "action": "counter",
@@ -682,7 +697,7 @@ class TestBuyerAmountCurrency:
                 AsyncMock(return_value="qt-any"),
             ),
         ):
-            resp = await client.post("/api/v1/negotiations/messages", json=body)
+            resp = await negotiation_client.post("/api/v1/negotiations/messages", json=body)
         assert resp.status_code == 400
         detail = resp.json()["detail"]
         assert detail["error"] == "unsupported_capability"
@@ -784,9 +799,9 @@ class TestNegotiationRoundCurrency:
 
     @pytest.mark.parametrize("action", ["counter", "accept", "reject"])
     async def test_message_response_in_seller_currency(
-        self, seller_currency, client, mock_storage, action
+        self, seller_currency, negotiation_client, mock_storage, action
     ):
-        resp = await self._message(client, mock_storage, action)
+        resp = await self._message(negotiation_client, mock_storage, action)
 
         assert resp.status_code == 200, resp.text
         round_ = resp.json()["round"]
