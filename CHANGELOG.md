@@ -250,6 +250,13 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- Pushing or distributing a quote-booked deal now sends its impressions and
+  flight dates, and distributing a template or curated deal now sends its
+  impressions too. An explicit `0` for `price` is sent, and an explicit
+  `0` for `max_cpm` is applied as a cap instead of being treated as unset,
+  including in the MCP `create_deal_from_template`, `migrate_deal` and
+  `create_curated_deal` tools.
+
 - A booking that fails after claiming its quote (#204) now logs a warning
   when the quote can't be returned to `available` because it changed in the
   meantime. The warning names the quote and deal and gives the stored
