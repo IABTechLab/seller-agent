@@ -191,6 +191,228 @@ class TestBookDealInterrupted:
         )
 
 
+def _restore_warnings(caplog):
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING" and "could not be restored" in r.getMessage()
+    ]
+
+
+def _set_deal_after_quote_changes(storage, change):
+    async def set_deal(deal_id, deal):
+        await change(storage)
+        raise RuntimeError("disk")
+
+    return patch.object(storage, "set_deal", set_deal)
+
+
+async def _rebook_elsewhere(storage):
+    quote = await storage.get_quote(QUOTE_ID)
+    await storage.set_quote(QUOTE_ID, {**quote, "deal_id": "DEAL-OTHER"})
+
+
+async def _drop_quote(storage):
+    await storage.delete(f"quote:{QUOTE_ID}")
+
+
+class TestQuoteRestoreAfterFailedBooking:
+    async def test_lost_restore_is_logged_with_the_state_found(self, workers, caplog):
+        request = SimpleNamespace(quote_id=QUOTE_ID, audience_plan=None)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            _set_deal_after_quote_changes(workers[0], _rebook_elsewhere),
+            caplog.at_level("WARNING", logger="ad_seller.services.deal_service"),
+            pytest.raises(RuntimeError, match="disk"),
+        ):
+            await deal_service.book_deal(request)
+
+        [message] = _restore_warnings(caplog)
+        assert message.startswith("Quote qt-race could not be restored after booking deal ")
+        assert message.endswith("stored status=booked deal_id=DEAL-OTHER")
+        assert (await workers[0].get_quote(QUOTE_ID))["deal_id"] == "DEAL-OTHER"
+        assert await _deals_for_quote(workers[0]) == []
+
+    async def test_missing_quote_is_logged(self, workers, caplog):
+        request = SimpleNamespace(quote_id=QUOTE_ID, audience_plan=None)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            _set_deal_after_quote_changes(workers[0], _drop_quote),
+            caplog.at_level("WARNING", logger="ad_seller.services.deal_service"),
+            pytest.raises(RuntimeError, match="disk"),
+        ):
+            await deal_service.book_deal(request)
+
+        [message] = _restore_warnings(caplog)
+        assert message.endswith("stored status=missing deal_id=None")
+
+    async def test_restored_quote_logs_nothing(self, workers, caplog):
+        request = SimpleNamespace(quote_id=QUOTE_ID, audience_plan=None)
+        before = await workers[0].get_quote(QUOTE_ID)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", AsyncMock(side_effect=RuntimeError("disk"))),
+            caplog.at_level("WARNING", logger="ad_seller.services.deal_service"),
+            pytest.raises(RuntimeError, match="disk"),
+        ):
+            await deal_service.book_deal(request)
+
+        assert await workers[0].get_quote(QUOTE_ID) == before
+        assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+
+    async def test_failed_deal_cleanup_is_logged_and_keeps_the_error(self, workers, caplog):
+        request = SimpleNamespace(quote_id=QUOTE_ID, audience_plan=None)
+        before = await workers[0].get_quote(QUOTE_ID)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", AsyncMock(side_effect=RuntimeError("disk"))),
+            patch.object(workers[0], "delete", AsyncMock(side_effect=OSError("io"))),
+            caplog.at_level("WARNING", logger="ad_seller.services.deal_service"),
+            pytest.raises(RuntimeError, match="disk"),
+        ):
+            await deal_service.book_deal(request)
+
+        assert await workers[0].get_quote(QUOTE_ID) == before
+        assert any(
+            "Could not remove deal" in r.getMessage() and "OSError" in r.getMessage()
+            for r in caplog.records
+        )
+
+    async def test_failed_booking_leaves_no_order(self, workers, caplog):
+        request = SimpleNamespace(quote_id=QUOTE_ID, audience_plan=None)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", AsyncMock(side_effect=RuntimeError("disk"))),
+            caplog.at_level("WARNING", logger="ad_seller.services.deal_service"),
+            pytest.raises(RuntimeError, match="disk"),
+        ):
+            await deal_service.book_deal(request)
+
+        assert await workers[0].list_orders() == []
+        assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+
+    async def test_order_is_removed_even_when_the_deal_cleanup_fails(self, workers, caplog):
+        request = SimpleNamespace(quote_id=QUOTE_ID, audience_plan=None)
+        real_delete = workers[0].delete
+
+        async def deal_delete_fails(key):
+            if key.startswith("deal:"):
+                raise OSError("io")
+            return await real_delete(key)
+
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", AsyncMock(side_effect=RuntimeError("disk"))),
+            patch.object(workers[0], "delete", side_effect=deal_delete_fails),
+            caplog.at_level("WARNING", logger="ad_seller.services.deal_service"),
+            pytest.raises(RuntimeError, match="disk"),
+        ):
+            await deal_service.book_deal(request)
+
+        assert await workers[0].list_orders() == []
+        assert any("Could not remove deal" in r.getMessage() for r in caplog.records)
+
+    async def test_failed_order_cleanup_is_logged_and_keeps_the_error(self, workers, caplog):
+        request = SimpleNamespace(quote_id=QUOTE_ID, audience_plan=None)
+        before = await workers[0].get_quote(QUOTE_ID)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", AsyncMock(side_effect=RuntimeError("disk"))),
+            patch.object(workers[0], "delete_order", AsyncMock(side_effect=OSError("io"))),
+            caplog.at_level("WARNING", logger="ad_seller.services.deal_service"),
+            pytest.raises(RuntimeError, match="disk"),
+        ):
+            await deal_service.book_deal(request)
+
+        assert await workers[0].get_quote(QUOTE_ID) == before
+        [message] = [
+            r.getMessage() for r in caplog.records if "Could not remove order" in r.getMessage()
+        ]
+        assert "after booking deal DEMO-" in message and message.endswith("(OSError)")
+
+    async def test_bulk_failed_order_cleanup_keeps_the_error(self, workers, caplog):
+        op = SimpleNamespace(action="create", quote_id=QUOTE_ID, notes=None)
+        before = await workers[0].get_quote(QUOTE_ID)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", AsyncMock(side_effect=RuntimeError("disk"))),
+            patch.object(workers[0], "delete_order", AsyncMock(side_effect=OSError("io"))),
+            caplog.at_level("WARNING", logger="ad_seller.services.deal_service"),
+        ):
+            [result] = await deal_service.bulk_deal_operations([op])
+
+        assert (result["success"], result["error"]) == (False, "disk")
+        assert await workers[0].get_quote(QUOTE_ID) == before
+        assert any("Could not remove order" in r.getMessage() for r in caplog.records)
+
+    async def test_bulk_failed_booking_leaves_no_order(self, workers):
+        op = SimpleNamespace(action="create", quote_id=QUOTE_ID, notes=None)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", AsyncMock(side_effect=RuntimeError("disk"))),
+        ):
+            [result] = await deal_service.bulk_deal_operations([op])
+
+        assert result["success"] is False
+        assert await workers[0].list_orders() == []
+
+    async def test_bulk_restores_the_quote(self, workers):
+        op = SimpleNamespace(action="create", quote_id=QUOTE_ID, notes=None)
+        before = await workers[0].get_quote(QUOTE_ID)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", AsyncMock(side_effect=RuntimeError("disk"))),
+        ):
+            [result] = await deal_service.bulk_deal_operations([op])
+
+        assert (result["success"], result["error"]) == (False, "disk")
+        assert await workers[0].get_quote(QUOTE_ID) == before
+
+    async def test_bulk_lost_restore_is_logged(self, workers, caplog):
+        op = SimpleNamespace(action="create", quote_id=QUOTE_ID, notes=None)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            _set_deal_after_quote_changes(workers[0], _rebook_elsewhere),
+            caplog.at_level("WARNING", logger="ad_seller.services.deal_service"),
+        ):
+            [result] = await deal_service.bulk_deal_operations([op])
+
+        assert result["error"] == "disk"
+        [message] = _restore_warnings(caplog)
+        assert message.endswith("stored status=booked deal_id=DEAL-OTHER")
+
+    async def test_bulk_failed_undo_keeps_the_original_error(self, workers, caplog):
+        op = SimpleNamespace(action="create", quote_id=QUOTE_ID, notes=None)
+        with (
+            _round_robin(workers[:1]),
+            _no_bus(),
+            patch.object(workers[0], "set_deal", AsyncMock(side_effect=RuntimeError("disk"))),
+            patch.object(
+                deal_service,
+                "_claim_quote",
+                AsyncMock(side_effect=[True, RuntimeError("locked")]),
+            ),
+            caplog.at_level("WARNING", logger="ad_seller.services.deal_service"),
+        ):
+            [result] = await deal_service.bulk_deal_operations([op])
+
+        assert result["error"] == "disk"
+        assert any(
+            "Could not undo the claim on quote qt-race" in r.getMessage() for r in caplog.records
+        )
+
+
 class TestBulkCreateRace:
     async def test_concurrent_bulk_creates_mint_one_deal(self, workers):
         op = SimpleNamespace(action="create", quote_id=QUOTE_ID, notes=None)

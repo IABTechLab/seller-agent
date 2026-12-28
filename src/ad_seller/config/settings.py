@@ -142,6 +142,8 @@ class Settings(BaseSettings):
     # Seller Identity
     seller_organization_id: Optional[str] = None
     seller_organization_name: str = "Default Publisher"
+    seller_domain: Optional[str] = None  # canonical domain of the selling system (schain asi)
+    seller_type: Optional[str] = None  # sellers.json seller_type: PUBLISHER, INTERMEDIARY, BOTH
 
     # Supply Chain Transparency
     sellers_json_path: Optional[str] = None  # Path to sellers.json file (IAB spec)
@@ -165,7 +167,7 @@ class Settings(BaseSettings):
     gam_network_code: Optional[str] = None  # GAM network ID
     gam_json_key_path: Optional[str] = None  # Path to service account JSON key
     gam_application_name: str = "AdSellerSystem"  # Application name for GAM API
-    gam_api_version: str = "v202505"  # SOAP API version
+    gam_api_version: str = "v202608"  # SOAP API version
     gam_default_trafficker_id: Optional[str] = None  # Default trafficker user ID
 
     # FreeWheel Configuration (alternative ad server)
@@ -298,6 +300,30 @@ class Settings(BaseSettings):
         from ..models.currency import normalize_currency_code
 
         return normalize_currency_code(value)
+
+    @field_validator("seller_domain", mode="before")
+    @classmethod
+    def _validate_seller_domain(cls, value: object) -> Optional[str]:
+        from ..models.supply_chain import normalize_domain
+
+        return normalize_domain(value)
+
+    @field_validator("seller_type", mode="before")
+    @classmethod
+    def _validate_seller_type(cls, value: object) -> Optional[str]:
+        from ..models.supply_chain import normalize_seller_type
+
+        seller_type: Optional[str] = normalize_seller_type(value)
+        return seller_type
+
+    @model_validator(mode="after")
+    def _warn_on_incomplete_seller_identity(self) -> "Settings":
+        if not (self.seller_domain and self.seller_organization_id):
+            logger.warning(
+                "Seller identity is incomplete: set SELLER_DOMAIN and SELLER_ORGANIZATION_ID. "
+                "Deals carry no supply chain (schain) until both are set."
+            )
+        return self
 
     @model_validator(mode="after")
     def _validate_crew_memory_config(self) -> "Settings":

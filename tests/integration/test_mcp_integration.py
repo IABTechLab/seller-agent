@@ -191,6 +191,8 @@ class TestCreateDealFromTemplateIntegration:
             "flight_end": "2026-04-30",
             "buyer_tier": "public",
             "activation_instructions": {"ttd": "…"},
+            "guaranteed": False,
+            "openrtb_params": None,
             "schain": {"complete": 1, "nodes": []},
             "created_at": "2026-04-01T00:00:00Z",
         }

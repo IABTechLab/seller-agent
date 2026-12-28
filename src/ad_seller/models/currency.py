@@ -10,6 +10,29 @@ from typing import Optional
 
 _ISO_4217_ALPHA3 = re.compile(r"^[A-Z]{3}$")
 
+# ISO 4217 currencies whose minor unit is 0: amounts carry no decimals.
+_ZERO_DECIMAL_CURRENCIES = frozenset(
+    {
+        "BIF",
+        "CLP",
+        "DJF",
+        "GNF",
+        "ISK",
+        "JPY",
+        "KMF",
+        "KRW",
+        "PYG",
+        "RWF",
+        "UGX",
+        "UYI",
+        "VND",
+        "VUV",
+        "XAF",
+        "XOF",
+        "XPF",
+    }
+)
+
 
 class CurrencyMismatchError(ValueError):
     """An amount was supplied in a currency other than the seller's."""
@@ -55,12 +78,21 @@ def ensure_seller_currency(value: object) -> str:
     return code
 
 
+def _display_decimals(decimals: int, currency: str) -> int:
+    """``decimals``, capped at 0 for a currency with no minor unit."""
+    return 0 if currency in _ZERO_DECIMAL_CURRENCIES else decimals
+
+
 def format_price(amount: float, currency: str, decimals: Optional[int] = 2) -> str:
     """Human-readable price: ``$12.50`` for USD, ``12.50 GBP`` otherwise.
 
-    ``decimals=None`` renders the amount with ``str()``.
+    A currency with no minor unit (``JPY``, ``KRW``, ...) prints without
+    decimals. ``decimals=None`` renders the amount with ``str()``.
     """
-    number = str(amount) if decimals is None else f"{amount:.{decimals}f}"
+    if decimals is None:
+        number = str(amount)
+    else:
+        number = f"{amount:.{_display_decimals(decimals, currency)}f}"
     if currency == "USD":
         return f"${number}"
     return f"{number} {currency}"
@@ -68,6 +100,7 @@ def format_price(amount: float, currency: str, decimals: Optional[int] = 2) -> s
 
 def format_price_range(low: float, high: float, currency: str, decimals: int = 0) -> str:
     """Human-readable range: ``$10-$14`` for USD, ``10-14 GBP`` otherwise."""
+    decimals = _display_decimals(decimals, currency)
     if currency == "USD":
         return f"${low:.{decimals}f}-${high:.{decimals}f}"
     return f"{low:.{decimals}f}-{high:.{decimals}f} {currency}"

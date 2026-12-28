@@ -128,6 +128,8 @@ def client(mock_storage):
 
 class TestCreateQuote:
     async def test_happy_path_pd_quote(self, client, mock_storage):
+        flight_start = (datetime.utcnow().date() + timedelta(days=7)).isoformat()
+        flight_end = (datetime.utcnow().date() + timedelta(days=36)).isoformat()
         with (
             patch(
                 "ad_seller.interfaces.api.main._get_static_product_catalog",
@@ -141,8 +143,8 @@ class TestCreateQuote:
                     product_id="ctv-premium-sports",
                     deal_type="PD",
                     impressions=5000000,
-                    flight_start="2026-04-01",
-                    flight_end="2026-04-30",
+                    flight_start=flight_start,
+                    flight_end=flight_end,
                 ),
             )
 
@@ -157,7 +159,8 @@ class TestCreateQuote:
         assert quote["pricing"]["base_cpm"]["amount_micros"] == 35_000_000
         assert quote["pricing"]["base_cpm"]["currency"] == "USD"
         assert quote["pricing"]["final_cpm"]["amount_micros"] > 0
-        assert quote["terms"]["flight_start"] == "2026-04-01"
+        assert quote["terms"]["flight_start"] == flight_start
+        assert quote["terms"]["flight_end"] == flight_end
         assert quote["terms"]["impressions"] == 5000000
         assert quote["terms"]["guaranteed"] is False
         assert quote["expires_at"] is not None

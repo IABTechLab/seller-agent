@@ -34,6 +34,117 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Changed
 
+- Flight dates are validated on every booking path (#178). A flight date is a
+  `YYYY-MM-DD` date or a date-time at midnight; a time of day is rejected. The
+  start and end may be no earlier than yesterday (UTC), the end must be on or
+  after the start, and there is no maximum length. A migrated deal that keeps a
+  running flight may keep its past start, but not a past end.
+  - `POST /api/v1/quotes` and the MCP `request_quote` tool, template, curated
+    and migrate bookings (REST and MCP) return 400 with `invalid_flight_dates`,
+    `flight_start_in_past`, `flight_end_before_start` or `flight_end_in_past`
+    for a window that breaks these rules. Previously a past or inverted window
+    was booked. On `POST /api/v1/quotes` a value that isn't a date, or has a
+    time of day, is still rejected by request validation with 422.
+  - A change request that moves a flight into the past gets 422
+    `validation_failed`; one that inverts it gets 422 `invalid_flight_window`.
+  - A proposal with such a window fails when it is received, before pricing
+    or deal generation.
+- The seller publishes its configured identity in its supply chain, never a
+  placeholder (#180). **Upgrade note:**
+  - `SELLER_DOMAIN` (the selling system's canonical domain, the schain `asi`)
+    and `SELLER_TYPE` (`PUBLISHER`, `INTERMEDIARY` or `BOTH`) are new and
+    optional. An invalid value for either stops the seller at startup.
+  - Without both `SELLER_DOMAIN` and `SELLER_ORGANIZATION_ID`, deals carry no
+    `schain`, `/api/v1/supply-chain` returns an empty `schain`, and a warning is
+    logged at startup.
+  - The chain claims `complete: 1` only for a `PUBLISHER`. A configured seller
+    with no sellers.json and no `SELLER_TYPE` now reports `complete: 0`.
+  - With `SELLERS_JSON_PATH`, the chain has one node for this seller, from its
+    own entry, instead of one node for every seller in the file.
+  - Products and quotes carry `SELLER_ORGANIZATION_ID` as the seller id instead
+    of `seller-premium-pub-001`.
+  - Deals booked before this release stored a placeholder seller
+    (`demo-publisher.example.com`). Their chain is left out of
+    `GET /api/v1/deals/{deal_id}`, deal lists, the generic DSP export and a
+    migrated replacement, so they show no `supply_chain` rather than a false
+    one. Stored records are not rewritten.
+- **Breaking for consumers of `openrtb_params.at`:** OpenRTB `at` follows the
+  deal type everywhere (#158). PG and PD deals are fixed price (`at=3`,
+  `bidfloor` is the deal price) and PA deals are first-price auctions
+  (`at=1`, `bidfloor` is the floor). Quote booking previously emitted the
+  reverse. One builder now serves quote booking, proposal deal generation, the
+  Deals API push and AgentCore direct deals, so `wseat` and `wadomain` are
+  always present (empty means unrestricted) and PG deals carry
+  `ext.guaranteed` and `ext.impressions`. Stored deals are not rewritten:
+  `GET /api/v1/deals/{deal_id}` and the generic DSP export report the `at`
+  their deal type implies, so a stored PA deal that said `at=3` now reads
+  back `at=1`. The push rejects an unknown deal type with 422
+  `invalid_deal_type`. **Upgrade:** a buyer that saved PA deals as fixed
+  price sees them as first-price auctions once it reads them again; refresh
+  stored deal parameters after upgrading.
+- Template and migrated deals carry `guaranteed` and OpenRTB `openrtb_params`
+  (#182). `POST /api/v1/deals/from-template` and the MCP
+  `create_deal_from_template` tool return both, and they are stored with the
+  deal. PG deals report `terms.guaranteed: true`. A migrated deal's parameters
+  are rebuilt from its new type, price, currency, impressions and seats.
+  Template and migrated deals stored before this release get both derived from
+  their deal type and price on `GET /api/v1/deals/{deal_id}`; the generic DSP
+  export derives their `openrtb_params` (PG with `ext.guaranteed`) but not the
+  top-level `guaranteed`. Storage is not rewritten. A flat deal's `buyer_seat_ids` are
+  its `wseat`, as in the Deals API push.
+- Booking a deal opens its order (#189). Quote booking, template booking,
+  curated deals, bulk `create` and migration open an `approved` order
+  (recorded as `draft` → `submitted` → `approved`), and the deal and order
+  link each other through `order_id` and `deal_id`.
+  - For quote booking and bulk `create`, the order is written only after the
+    quote is claimed (#192), so a booking that loses a race opens no order.
+    If a later write fails, the quote is released and the order and deal are
+    removed.
+  - Order responses gain `terms` (deal status, currency, budget, flight and
+    one line with product, deal type, rate and quantity), read from the deal,
+    for the operator only. They are `null` for an order without a deal.
+  - When a deal stops trading, its order is cancelled: a full cancellation
+    effective today (`POST /api/v1/deals/{deal_id}/cancel` or bulk `cancel`),
+    deprecation, migration (the replaced deal) and expiry of a booking never
+    activated. An order already confirmed by an ad server, or completed, keeps
+    its status and gets a `notes` entry instead.
+  - **New behaviour:** `POST /api/v1/orders` (and MCP `create_order`) for a
+    deal that already has an order returns that order instead of a new
+    `draft`.
+  - `GET /api/v1/orders?deal_id=` and MCP `list_orders(deal_id=)` find a
+    deal's order; template and curated bookings also return `order_id`.
+  - `POST /api/v1/change-requests` accepts `deal_id` instead of `order_id`.
+    A `deal_id` and `order_id` that don't match get 422
+    `order_deal_mismatch`, and a deal without an order gets 404.
+- Callers without an API key are priced at the public tier (#191). Naming an
+  approved or preferred agent's `agent_url` no longer lifts a keyless caller
+  above public, whatever identity the body claims, and a body-claimed
+  registered seat is public too. For example, an advertiser claim with an
+  approved agent URL is now quoted at the public $35.00 instead of $29.75. A
+  blocked agent still gets 403. Callers with a key are unchanged. This applies to quotes, `/pricing`, quote and template
+  booking, negotiation and migrate; `/discovery` and `/sessions` follow once
+  #154 merges.
+- `POST /api/v1/deals/{deal_id}/migrate` changes (#191):
+  - It is operator-only: no key gets 401, a buyer key 403.
+  - `max_cpm` is only the buyer's cap, never the price. A price above it gets
+    422 `below_floor_price` and nothing is stored.
+  - The agreed price carries over when product, deal type and impressions
+    are unchanged and it clears the product floor. Otherwise the replacement
+    is re-priced at the caller's verified tier (the operator gets the public
+    list price) and is in the seller currency.
+  - The replacement records `migration_pricing` (`basis`: `carried_over` or
+    `repriced`, and `previous_cpm`).
+  - Curated deals stay curated: with new terms they are re-priced as they
+    were created (the product's base price, or the stored base when the deal
+    has no product, plus the curator's current fee) and keep their deal type,
+    curator and targeting. An unknown or inactive curator gets 404 or 403.
+  - With unchanged terms, a deal with no catalog product (a curated deal
+    without one, or a product since removed) carries its price against the
+    global floor.
+  - An invalid deal type or a PG deal without impressions gets 400. New terms
+    on a product no longer in the catalog get 404.
+  - The MCP `migrate_deal` tool follows the same pricing rules at the public
+    tier.
 - Change requests now check commercial terms against the deal itself:
   - A field must match its change type: flight dates only on a
     `flight_dates` change, impressions on `impressions`, price on
@@ -139,6 +250,35 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 
 ### Fixed
 
+- A booking that fails after claiming its quote (#204) now logs a warning
+  when the quote can't be returned to `available` because it changed in the
+  meantime. The warning names the quote and deal and gives the stored
+  status and `deal_id`, so an operator can repair a quote left booked for a
+  deal that doesn't exist. Previously this was silent. Bulk create now also
+  reports the booking's own error when the undo fails, not the undo's.
+- Change requests follow the deal lifecycle (#201). `POST /api/v1/change-requests`
+  now needs an API key, and only the operator or the buyer that booked the
+  deal may file one (401 without a key, 403 `buyer_mismatch` otherwise), as
+  for a cancellation. Idempotency keys are scoped per caller. An approved
+  `cancellation` request now cancels through the same path as
+  `POST /api/v1/deals/{deal_id}/cancel`: it records a cancellation,
+  publishes `deal.cancelled` and enforces the notice window, and it may carry
+  `proposed_values.effective_date`. A `pricing` request below the deal's
+  floor is refused with 422 `below_floor_price`, on create and again on
+  apply. **Upgrade note:** callers that filed change requests without a key
+  must now send one, and a replay of a request filed before the upgrade
+  creates a new request.
+- Remaining currency gaps on a non-USD seller (#206):
+  - A stored package in another currency than `DEFAULT_CURRENCY`, or stored
+    without a currency (those were priced in USD), is left out of package
+    listings, search and detail and logged, instead of being shown under the
+    seller currency. Stored records are not rewritten. Upgrade note: after
+    changing `DEFAULT_CURRENCY`, recreate or re-sync packages to list them.
+  - Prices in currencies with no minor unit (`JPY`, `KRW`, ...) print without
+    decimals (`1200 JPY`, not `1200.00 JPY`).
+  - The activation flow creates ad-server deals in the deal's own currency,
+    and IO line items in the seller currency, instead of the adapters'
+    USD default.
 - Deal export, push and migration now read every stored deal's price
   (#135). Curated deals (stored as flat `total_cpm`) were exported at 0
   in the TTD, Amazon, Xandr and DV360 formats, pushed to buyers as a $0
@@ -158,6 +298,34 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   `temperature`, so `build_llm` omits `LLM_TEMPERATURE` for it, as it
   already does for the Opus 4.7+ manager default. The Bedrock examples
   are unchanged: Bedrock still serves Sonnet 4.5.
+- **Seller chat books real, stored deals.** `DealRequestFlow` (CLI `deal`
+  and `chat`, REST `/sessions`, AgentCore `chat`) minted its own deal ID
+  that was never stored (`GET /api/v1/deals/{id}` returned
+  `deal_not_found`), priced from a hardcoded table, and ignored the
+  requested volume and dates. It now resolves a real catalog product,
+  prices through `quote_service.get_pricing`, and books through
+  `quote_service.create_quote` and `deal_service.book_deal`, the same path
+  as `POST /api/v1/quotes` and `POST /api/v1/deals`. Volumes or dates that
+  can't be read safely are asked for instead of guessed, linear TV is
+  refused (it needs daypart, CPP and GRP terms), and a booking held for
+  seller approval is reported as held, with its quote and approval ids.
+  `POST /sessions` now sets the buyer tier with `_verified_buyer_context`,
+  so identity given only in the request body can browse but not book.
+  A deal booked in a session opened with an API key records that buyer as its
+  owner, so the buyer can cancel it and request makegoods and changes.
+  CLI `chat` takes `--agency`, `--advertiser` and `--seat`. Chat replies and
+  the CLI `catalog` and `price` commands show prices in the seller currency
+  (`13.50 GBP CPM`) instead of always `$`, and chat reads offers written that
+  way.
+- **Chat sessions belong to the API key that opened them.** Anyone could
+  list every session (`GET /sessions`), read it, post into it or close it
+  without a key, so anyone could have booked deals as that buyer now that
+  chat books real ones. Only the opening key or an operator key can now use
+  such a session; anyone else gets 404. `GET /sessions` requires a key and
+  returns the caller's own sessions (operators see all). Closing an unknown
+  session returns 404 instead of 200. **Client change:** send the key on
+  every session call, not only on `POST /sessions`. Sessions opened without
+  a key still work without one; they can browse but not book.
 - **MCP `create_package` packages are visible to buyers.** They were
   stored as `DRAFT` with no placements, so `list_packages` and the media
   kit never showed them. They are now created `ACTIVE`, as
@@ -167,6 +335,15 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   0 or less, a floor above the base price) or no matching products are
   rejected and nothing is stored. REST and MCP now share
   `catalog_service.resolve_product_ids`.
+- **Google Ad Manager calls work again with the default settings.**
+  `GAM_API_VERSION` defaulted to `v202505`, which Google has shut off, so
+  orders, line items, audience segments and delivery reports failed. The
+  default is now `v202608`, and `v202605` and `v202608` are accepted. A
+  version that is no longer supported is replaced by the default with a
+  logged warning, so an old `.env` needs no change.
+- **`GET /api/v1/deals/{deal_id}/performance` no longer reports a GAM failure
+  as zero delivery.** For a deal linked to a GAM order it now returns `502`
+  with `delivery_report_unavailable`.
 - **MCP `set_approval_gates` takes effect without a restart.** It only
   wrote `.env`, so the cached settings kept the old gates. It now updates
   the running settings first and then saves `.env` best-effort; the reply
@@ -180,7 +357,15 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
 - Restrict negotiation status, changes and replays to the verified agency,
   advertiser and seat that started the negotiation. Legacy records without
   a verified owner require a new proposal or quote.
-
+- GAM inventory sync no longer fails on every run with a 400 ("HAS
+  operator only supports repeated fields or singular string fields")
+  (#127). The sync asked the Ad Manager REST API for
+  `filter=status:ACTIVE`, but `:` is the HAS operator and `status` is an
+  enum, so it now sends `status = ACTIVE`. **Catalog contents change on
+  upgrade:** the first successful GAM sync persists every `ACTIVE` ad
+  unit and prunes synced products for units that are now `INACTIVE` or
+  `ARCHIVED`. FreeWheel still receives `status:ACTIVE`; CSV, S3 and
+  unrecognised ad server types receive no filter.
 - CSV/S3 inventory now keeps the `inventory_type` declared in the row
   instead of guessing it from the name, ad formats or sizes. Rows that
   declare `ctv` were being served as `display`, and `linear`,
@@ -388,6 +573,15 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   in logs and the stored negotiation history for audit. Engine pricing
   arithmetic (concession math, floor clamping, gap-split, acceptance
   conditions) is untouched.
+- `POST /discovery` and `POST /sessions` no longer trust a claimed buyer
+  tier. A caller with no API key that claims one (for example
+  `buyer_tier: "agency"`) now gets `public` pricing: price ranges instead
+  of exact tier CPMs, and a session not filed under the claimed buyer.
+  Tier pricing comes only from a seller-issued API key (or a
+  registry-verified `agent_url`), as on quotes and negotiation. Packages
+  and media-kit search already priced this way and now share the check.
+  **Prices change on upgrade:** keyless callers that claimed a tier now
+  see public prices; issue them an API key to keep tier pricing.
 
 ### Docs
 

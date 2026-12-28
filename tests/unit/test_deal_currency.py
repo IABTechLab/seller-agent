@@ -39,6 +39,7 @@ GBP_TEMPLATE = {
     "status": "confirmed",
     "actual_price_cpm": 16.5,
     "currency": "GBP",
+    "impressions": 1_000_000,
 }
 GBP_QUOTE = {
     "deal_id": "D-QTE",
@@ -191,12 +192,16 @@ class TestNewDeals:
 
 class TestMigratedDeals:
     async def _migrate(self, mock_storage, old, **overrides):
-        _store(mock_storage, old)
+        _store(mock_storage, {**old, "product_id": "ctv-premium-sports"})
+        catalog = _curated_catalog(_curated_product(floor_cpm=5.0))
         with (
             patch("ad_seller.storage.factory.get_storage", AsyncMock(return_value=mock_storage)),
             patch("ad_seller.events.helpers.emit_event", AsyncMock()),
+            patch.object(deal_service, "_seller_cpm", AsyncMock(return_value=11.0)),
         ):
-            result = await deal_service.migrate_deal(old["deal_id"], _migrate_request(**overrides))
+            result = await deal_service.migrate_deal(
+                old["deal_id"], _migrate_request(**overrides), catalog
+            )
         return result["new_deal"]
 
     @pytest.mark.parametrize(
@@ -207,10 +212,12 @@ class TestMigratedDeals:
         self, gbp_seller, mock_storage, old, expected
     ):
         new_deal = await self._migrate(mock_storage, old)
+        assert new_deal["migration_pricing"]["basis"] == "carried_over"
         assert new_deal["currency"] == expected
 
-    async def test_new_price_is_in_the_seller_currency(self, gbp_seller, mock_storage):
-        new_deal = await self._migrate(mock_storage, LEGACY, max_cpm=11.0)
+    async def test_repriced_replacement_is_in_the_seller_currency(self, gbp_seller, mock_storage):
+        new_deal = await self._migrate(mock_storage, LEGACY, impressions=2_000_000)
+        assert new_deal["migration_pricing"]["basis"] == "repriced"
         assert (new_deal["actual_price_cpm"], new_deal["currency"]) == (11.0, "GBP")
 
 

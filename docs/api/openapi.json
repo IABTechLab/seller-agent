@@ -609,7 +609,7 @@
           "Supply Chain"
         ],
         "summary": "Get Supply Chain",
-        "description": "Return sellers.json-based self-description of this seller instance.\n\nIf SELLERS_JSON_PATH is configured, parses the real sellers.json file\nper IAB spec. Otherwise returns a default single-node chain.\nAlso includes an OpenRTB-compatible schain object.",
+        "description": "Return sellers.json-based self-description of this seller instance.\n\nThe identity comes from SELLER_DOMAIN, SELLER_ORGANIZATION_ID and\nSELLER_ORGANIZATION_NAME, refined by this seller's entry in the\nsellers.json at SELLERS_JSON_PATH when one is configured. ``schain`` is\nempty until SELLER_DOMAIN and SELLER_ORGANIZATION_ID are both set.",
         "operationId": "get_supply_chain_api_v1_supply_chain_get",
         "responses": {
           "200": {
@@ -10612,15 +10612,36 @@
             "title": "Sid"
           },
           "name": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Name"
           },
           "domain": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Domain"
           },
           "seller_type": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Seller Type"
           },
           "is_direct": {
@@ -10643,9 +10664,6 @@
         "required": [
           "asi",
           "sid",
-          "name",
-          "domain",
-          "seller_type",
           "is_direct"
         ],
         "title": "SupplyChainNodeModel",
@@ -10658,15 +10676,36 @@
             "title": "Seller Id"
           },
           "seller_name": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Seller Name"
           },
           "seller_type": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Seller Type"
           },
           "domain": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Domain"
           },
           "is_direct": {
@@ -10707,9 +10746,6 @@
         "type": "object",
         "required": [
           "seller_id",
-          "seller_name",
-          "seller_type",
-          "domain",
           "is_direct",
           "supported_deal_types",
           "schain"

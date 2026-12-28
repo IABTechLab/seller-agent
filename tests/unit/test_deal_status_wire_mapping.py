@@ -211,8 +211,8 @@ class TestGetDealCreatedOutsideQuotePath:
                     "deal_type": "PD",
                     "product_id": "ctv-premium-sports",
                     "impressions": 1_000_000,
-                    "flight_start": "2026-10-06",
-                    "flight_end": "2026-11-05",
+                    "flight_start": "2099-10-06",
+                    "flight_end": "2099-11-05",
                 },
             )
             assert created.status_code == 201, created.text
