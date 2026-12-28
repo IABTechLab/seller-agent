@@ -61,6 +61,14 @@ def mock_storage():
     storage = AsyncMock()
     storage.get = AsyncMock(side_effect=lambda k: store.get(k))
     storage.set = AsyncMock(side_effect=lambda k, v, ttl=None: store.__setitem__(k, v))
+
+    def compare_and_set(key, expected, value):
+        if store.get(key) != expected:
+            return False
+        store[key] = value
+        return True
+
+    storage.compare_and_set = AsyncMock(side_effect=compare_and_set)
     storage._store = store
     return storage
 
@@ -238,7 +246,7 @@ class TestApprovalEndpointAuth:
         # ...but the trusted principal is derived from the authenticated key.
         assert body["decided_by_principal"] == "apikey:key-approver:agency-approve"
         # Persisted audit record carries the verified principal too.
-        stored = mock_storage._store[f"approval_response:{approval_id}"]
+        stored = mock_storage._store[f"approval:{approval_id}"]["response"]
         assert stored["decided_by_principal"] == "apikey:key-approver:agency-approve"
 
     async def test_invalid_key_decide_rejected(self, client, mock_storage):

@@ -116,5 +116,23 @@ async def test_concurrent_decisions_have_one_winner(backend):
     winners = [r for r in results if isinstance(r, ApprovalResponse)]
     assert len(winners) == 1
     assert sum(isinstance(r, ValueError) for r in results) == 1
-    stored_response = await original(f"approval_response:{request.approval_id}")
+    stored_response = (await original(key))["response"]
     assert stored_response["decision"] == winners[0].decision
+
+
+@pytest.mark.asyncio
+async def test_decision_survives_a_failed_response_write(backend):
+    request = await _store(backend, status=ApprovalStatus.PENDING, expires_at=None)
+    original = backend.set
+
+    async def fail_response_writes(key, value, ttl=None):
+        if key.startswith("approval_response:"):
+            raise OSError("disk full")
+        await original(key, value, ttl)
+
+    backend.set = fail_response_writes
+    gate = ApprovalGate(backend)
+    await gate.submit_decision(request.approval_id, "reject", reason="too cheap")
+
+    assert (await gate.get_response(request.approval_id)).reason == "too cheap"
+    assert (await resume_flow(request.approval_id))["status"] == "reject"

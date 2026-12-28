@@ -189,18 +189,15 @@ class ApprovalGate:
         else:
             request.status = ApprovalStatus.REJECTED
 
-        # Persist. Only the caller that moves the request out of pending writes a
-        # response, so a concurrent decision or resume cannot be overwritten.
+        # Persist status and response in one write, so a failure cannot leave a
+        # decided approval without its decision. Only one concurrent caller wins.
+        request.response = response.model_dump(mode="json")
         if not await self._storage.compare_and_set(
             f"approval:{approval_id}",
             data,
             request.model_dump(mode="json"),
         ):
             raise ValueError(f"Approval {approval_id} already resolved by a concurrent request")
-        await self._storage.set(
-            f"approval_response:{approval_id}",
-            response.model_dump(mode="json"),
-        )
 
         # Remove from pending index
         pending = await self._storage.get("approval_index:pending") or []
@@ -251,7 +248,10 @@ class ApprovalGate:
 
     async def get_response(self, approval_id: str) -> Optional[ApprovalResponse]:
         """Get the response for an approval request."""
-        data = await self._storage.get(f"approval_response:{approval_id}")
+        request = await self.get_request(approval_id)
+        data = request.response if request else None
+        # Approvals decided before the response moved onto the request.
+        data = data or await self._storage.get(f"approval_response:{approval_id}")
         if data:
             return ApprovalResponse(**data)
         return None
