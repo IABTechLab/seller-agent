@@ -8,10 +8,11 @@ Registration order preserved from main.py — in particular
 ``GET /api/v1/orders/{order_id}``.
 """
 
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends
 
+from ....models.api_key import ApiKeyRole
 from ....services import order_service
 from .. import deps
 from ..schemas import CreateOrderRequest, TransitionOrderRequest
@@ -19,26 +20,35 @@ from ..schemas import CreateOrderRequest, TransitionOrderRequest
 router = APIRouter()
 
 
+def _may_see_terms(api_key_record: Any) -> bool:
+    """Only the seller's operator sees a deal's commercial terms on an order."""
+    return api_key_record is not None and api_key_record.role == ApiKeyRole.OPERATOR
+
+
 @router.post("/api/v1/orders", tags=["Orders"])
 async def create_order(
     request: CreateOrderRequest,
-    _auth: None = Depends(deps._get_optional_api_key_record),
+    api_key_record: Any = Depends(deps._get_optional_api_key_record),
 ):
     """Create a new order and persist its state machine."""
     return await order_service.create_order(
         deal_id=request.deal_id,
         quote_id=request.quote_id,
         metadata=request.metadata,
+        include_terms=_may_see_terms(api_key_record),
     )
 
 
 @router.get("/api/v1/orders", tags=["Orders"])
 async def list_orders(
     status: Optional[str] = None,
-    _auth: None = Depends(deps._get_optional_api_key_record),
+    deal_id: Optional[str] = None,
+    api_key_record: Any = Depends(deps._get_optional_api_key_record),
 ):
-    """List orders, optionally filtered by status."""
-    return await order_service.list_orders(status=status)
+    """List orders, optionally filtered by status or by the deal they trade."""
+    return await order_service.list_orders(
+        status=status, deal_id=deal_id, include_terms=_may_see_terms(api_key_record)
+    )
 
 
 @router.get("/api/v1/orders/report", tags=["Orders", "Audit"])
@@ -58,10 +68,10 @@ async def get_orders_report(
 @router.get("/api/v1/orders/{order_id}", tags=["Orders"])
 async def get_order(
     order_id: str,
-    _auth: None = Depends(deps._get_optional_api_key_record),
+    api_key_record: Any = Depends(deps._get_optional_api_key_record),
 ):
     """Get order current status and audit trail."""
-    return await order_service.get_order(order_id)
+    return await order_service.get_order(order_id, include_terms=_may_see_terms(api_key_record))
 
 
 @router.get("/api/v1/orders/{order_id}/history", tags=["Orders"])

@@ -23,6 +23,7 @@ from httpx import ASGITransport  # noqa: E402
 
 from ad_seller.interfaces.api import deps as api_deps  # noqa: E402
 from ad_seller.interfaces.api.main import _get_optional_api_key_record, app  # noqa: E402
+from ad_seller.models.api_key import ApiKeyRole  # noqa: E402
 from ad_seller.models.buyer_identity import BuyerIdentity  # noqa: E402
 from ad_seller.services import deal_service  # noqa: E402
 from ad_seller.services.flight_dates import (  # noqa: E402
@@ -258,7 +259,9 @@ class TestMigrateDealFlightDates:
             patch("ad_seller.storage.factory.get_storage", AsyncMock(return_value=mock_storage)),
             patch("ad_seller.events.helpers.emit_event", AsyncMock()),
         ):
-            return await deal_service.migrate_deal("DEAL-OLD", _migrate_request(**overrides))
+            return await deal_service.migrate_deal(
+                "DEAL-OLD", _migrate_request(**overrides), _mock_catalog()
+            )
 
     async def test_running_deal_keeps_its_past_start(self, mock_storage):
         result = await self._migrate(
@@ -396,6 +399,9 @@ class TestChangeRequestFlightDates:
         mock_storage._store["deal:DEAL-1"] = {"deal_id": "DEAL-1", **deal_dates}
 
     async def _post(self, client, mock_storage, diffs):
+        app.dependency_overrides[_get_optional_api_key_record] = lambda: SimpleNamespace(
+            role=ApiKeyRole.OPERATOR
+        )
         with patch("ad_seller.storage.factory.get_storage", return_value=mock_storage):
             return await client.post(
                 "/api/v1/change-requests",

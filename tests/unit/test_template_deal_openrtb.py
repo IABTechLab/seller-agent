@@ -232,6 +232,13 @@ def _migrate_request(**overrides):
     return SimpleNamespace(**fields)
 
 
+def _migration_catalog():
+    catalog = _mock_catalog()
+    product = catalog["products"]["ctv-premium-sports"]
+    catalog["products"]["ctv-premium-sports"] = product.model_copy(update={"floor_cpm": 15.0})
+    return catalog
+
+
 async def _migrate(mock_storage, old, **overrides):
     from ad_seller.services import deal_service
 
@@ -240,7 +247,9 @@ async def _migrate(mock_storage, old, **overrides):
         patch("ad_seller.storage.factory.get_storage", AsyncMock(return_value=mock_storage)),
         patch("ad_seller.events.helpers.emit_event", AsyncMock()),
     ):
-        result = await deal_service.migrate_deal(old["deal_id"], _migrate_request(**overrides))
+        result = await deal_service.migrate_deal(
+            old["deal_id"], _migrate_request(**overrides), _migration_catalog()
+        )
     return result["new_deal"], mock_storage._store[f"deal:{result['new_deal_id']}"]
 
 
@@ -288,10 +297,14 @@ class TestMigratedDeals:
 
     async def test_changed_terms_are_in_the_new_params(self, mock_storage):
         _, stored = await _migrate(
-            mock_storage, _flat_deal("PG"), deal_type="PA", max_cpm=14.5, impressions=900_000
+            mock_storage, _flat_deal("PG"), deal_type="PA", impressions=900_000
         )
+        assert stored["migration_pricing"]["basis"] == "repriced"
         assert stored["guaranteed"] is False
-        assert (stored["openrtb_params"]["at"], stored["openrtb_params"]["bidfloor"]) == (1, 14.5)
+        assert (stored["openrtb_params"]["at"], stored["openrtb_params"]["bidfloor"]) == (
+            1,
+            stored["actual_price_cpm"],
+        )
         assert "ext" not in stored["openrtb_params"]
 
     async def test_pg_ext_carries_the_new_impressions(self, mock_storage):
@@ -308,15 +321,25 @@ class TestMigratedDeals:
         _, stored = await _migrate(mock_storage, _flat_deal("PD"), buyer_seat_ids=["seat-1"])
         assert stored["openrtb_params"]["wseat"] == ["seat-1"]
 
-    @pytest.mark.parametrize(
-        "old",
-        [_flat_deal("PMP"), _flat_deal("PD", actual_price_cpm=None, pricing=None)],
-        ids=["unknown-type", "no-price"],
-    )
-    async def test_no_params_without_known_type_or_price(self, mock_storage, old):
-        _, stored = await _migrate(mock_storage, old)
+    async def test_unknown_type_is_carried_over_without_params(self, mock_storage):
+        _, stored = await _migrate(mock_storage, _flat_deal("PMP"))
+        assert stored["migration_pricing"]["basis"] == "carried_over"
         assert "openrtb_params" not in stored
         assert "guaranteed" not in stored
+
+    async def test_unknown_type_cannot_be_repriced(self, mock_storage):
+        from fastapi import HTTPException
+
+        with pytest.raises(HTTPException) as refused:
+            await _migrate(mock_storage, _flat_deal("PMP"), impressions=900_000)
+        assert refused.value.detail["error"] == "invalid_deal_type"
+        assert [k for k in mock_storage._store if k.startswith("deal:")] == ["deal:DEMO-FLAT0001"]
+
+    async def test_deal_without_a_price_is_repriced_with_params(self, mock_storage):
+        old = _flat_deal("PD", actual_price_cpm=None, pricing=None)
+        _, stored = await _migrate(mock_storage, old)
+        assert stored["migration_pricing"]["basis"] == "repriced"
+        assert stored["openrtb_params"]["bidfloor"] == stored["actual_price_cpm"]
 
 
 class TestGenericExport:

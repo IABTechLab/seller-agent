@@ -39,7 +39,7 @@ enumerated from the live FastMCP registry.
 | `list_curators` | List registered curators (Agent Range is pre-registered). |
 | `list_gam_orders` | List orders from Google Ad Manager (GAM). |
 | `list_inventory` | List raw inventory from the ad server (before product mapping). |
-| `list_orders` | List orders and their current states. |
+| `list_orders` | List orders and their current states, optionally only the order of one deal. |
 | `list_packages` | List packages in the media kit. These are what buyers browse. |
 | `list_pending_approvals` | List pending approval requests waiting for human decision. |
 | `list_products` | List products in the catalog. These are the inventory items available for deals. |

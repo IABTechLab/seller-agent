@@ -165,17 +165,22 @@ curl -X POST -H "Authorization: Bearer <key>" \
   -d '{"agency_id": "agency-mega"}'
 
 # 2. Send messages
-curl -X POST -H "Content-Type: application/json" \
+curl -X POST -H "Authorization: Bearer <key>" \
+  -H "Content-Type: application/json" \
   https://seller.example.com/sessions/{session_id}/messages \
   -d '{"message": "What sports video inventory do you have for Q2?"}'
 
-curl -X POST -H "Content-Type: application/json" \
+curl -X POST -H "Authorization: Bearer <key>" \
+  -H "Content-Type: application/json" \
   https://seller.example.com/sessions/{session_id}/messages \
   -d '{"message": "Can I get pricing for 2M impressions on premium pre-roll?"}'
 
 # 3. Close the session when done
-curl -X POST https://seller.example.com/sessions/{session_id}/close
+curl -X POST -H "Authorization: Bearer <key>" \
+  https://seller.example.com/sessions/{session_id}/close
 ```
+
+Send the key that opened the session on every call. For any other key, or none, the session reads as 404.
 
 ## Step 5: Post-Deal Management
 

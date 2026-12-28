@@ -951,7 +951,12 @@ async def troubleshoot_deal(deal_id: str, ssp_name: str) -> str:
 @mcp.tool()
 async def migrate_deal(old_deal_id: str, reason: str = "", max_cpm: Optional[float] = None) -> str:
     """Replace an existing deal with a new one. Creates lineage tracking.
-    Omit max_cpm to keep the old price; 0 sets the price to 0."""
+
+    The replacement keeps the agreed price, or is re-priced at the public
+    tier when the agreed price is below the product floor. ``max_cpm`` is
+    only a cap: a price above it is rejected, never used as the price.
+    Omit it for no cap; 0 is applied as a cap of 0.
+    """
     from types import SimpleNamespace
 
     from ..services import deal_service
@@ -968,7 +973,10 @@ async def migrate_deal(old_deal_id: str, reason: str = "", max_cpm: Optional[flo
         reason=reason or None,
         buyer_identity=None,
     )
-    return await _service_json(deal_service.migrate_deal(old_deal_id, request))
+    catalog = await _static_catalog()
+    return await _service_json(
+        deal_service.migrate_deal(old_deal_id, request, catalog, _public_context())
+    )
 
 
 @mcp.tool()
@@ -1043,8 +1051,8 @@ async def bulk_deal_operations(operations: str) -> str:
 async def create_order(deal_id: str = "", quote_id: str = "", metadata: str = "") -> str:
     """Create a new order and persist its state machine.
 
-    Mirrors ``POST /api/v1/orders`` — an MCP-only flow previously had no
-    way to turn a booked deal into an order, dead-ending at "distributed".
+    Mirrors ``POST /api/v1/orders``. A booked deal already has its order,
+    which is returned instead of a second one.
     ``metadata`` is optional, passed as a JSON object string
     (e.g. '{"campaign": "spring-2026"}').
     """
@@ -1082,14 +1090,14 @@ async def create_order(deal_id: str = "", quote_id: str = "", metadata: str = ""
 
 
 @mcp.tool()
-async def list_orders(limit: int | None = 50) -> str:
-    """List orders and their current states."""
+async def list_orders(limit: int | None = 50, deal_id: str = "") -> str:
+    """List orders and their current states, optionally only the order of one deal."""
     limit = limit or 50
     from ..services import order_service
 
-    # The REST GET /api/v1/orders endpoint filters only by status; the historic
-    # ``limit`` query param was ignored server-side, so it is a no-op here too.
-    return await _service_json(order_service.list_orders(status=None))
+    # The REST GET /api/v1/orders endpoint filters only by status and deal; the
+    # historic ``limit`` query param was ignored server-side, so it is a no-op here too.
+    return await _service_json(order_service.list_orders(status=None, deal_id=deal_id or None))
 
 
 @mcp.tool()

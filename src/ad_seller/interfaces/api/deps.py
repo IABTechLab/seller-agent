@@ -11,7 +11,7 @@ keep working — it is the SAME function object either way.
 import logging
 from typing import Any, Optional
 
-from fastapi import Header, HTTPException
+from fastapi import Depends, Header, HTTPException
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +54,29 @@ async def _require_operator_api_key_record(
     from ...auth.dependencies import require_operator_key
 
     return await require_operator_key(authorization, x_api_key)
+
+
+async def _require_api_key_record(
+    record=Depends(_get_optional_api_key_record),
+):
+    """FastAPI dependency: require a valid API key (any role).
+
+    Builds on ``_get_optional_api_key_record`` (so test overrides of that
+    function apply here too) and rejects anonymous callers with 401.
+    """
+    if record is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return record
+
+
+def _is_operator(record: Any) -> bool:
+    from ...models.api_key import ApiKeyRole
+
+    return record is not None and getattr(record, "role", None) == ApiKeyRole.OPERATOR
 
 
 def _build_buyer_context(
@@ -160,6 +183,7 @@ async def _verified_buyer_context(
     seat_id: Optional[str] = None,
     api_key_record: Optional[Any] = None,
     agent_url: Optional[str] = None,
+    audit_blocked_only: bool = False,
 ):
     """Build a BuyerContext with the trust-tier ceiling VERIFIED (EP-5.2).
 
@@ -170,12 +194,14 @@ async def _verified_buyer_context(
     fail-closed:
 
     - ``agent_url`` present: the agent is verified against the registry
-      (through AgentRegistryService / the EP-5.1 clients). The registry
-      ceiling caps the claimed tier; unknown/unverifiable agents get the
-      PUBLIC floor; blocked agents are rejected with 403 before any pricing
-      data leaks. Each verification outcome is persisted as the shared
+      (through AgentRegistryService / the EP-5.1 clients). Blocked agents
+      are rejected with 403 before any pricing data leaks. With an API
+      key, the registry ceiling caps the key's tier; unknown/unverifiable
+      agents get the PUBLIC floor. Without one, nothing proves the caller
+      is the named agent, so the ceiling is PUBLIC whatever the agent's
+      trust status. Each verification outcome is persisted as the shared
       contract library's ``VerifiedTrust`` primitive (TrustVerificationStore,
-      EP-0.2 durable-fallback semantics).
+      EP-0.2 durable-fallback semantics) with the ceiling actually applied.
     - API key, no ``agent_url``: the key's identity is the EP-4.5 verified
       principal (seller-issued credential) — trusted as claimed.
     - Neither: the claim is unverifiable — the effective tier is floored to
@@ -184,6 +210,11 @@ async def _verified_buyer_context(
 
     Args:
         endpoint: Audit label for the calling path (e.g. "POST /api/v1/quotes").
+        audit_blocked_only: When True, persist the ``VerifiedTrust`` record
+            only for blocked agents (kept as security events); unknown,
+            registered, approved and preferred outcomes are not recorded.
+            Anonymous read-only routes pass True: any caller can send any
+            ``agent_url`` there, and each record is a new storage row.
     """
     from ...models.buyer_identity import AccessTier
     from ...storage.factory import get_storage
@@ -194,6 +225,8 @@ async def _verified_buyer_context(
     if agent_url:
         service = await _get_registry_service()
         agent, tier, verdict = await service.verify_buyer_trust(agent_url)
+        if api_key_record is None and tier is not None:
+            tier = AccessTier.PUBLIC
 
         # What the buyer claims, before any ceiling is applied.
         claimed_context = _build_buyer_context(
@@ -205,16 +238,18 @@ async def _verified_buyer_context(
             agent_url=agent_url,
         )
         # Persist the auditable verification outcome (fail-closed store).
-        store = TrustVerificationStore(await get_storage())
-        await store.record_verification(
-            verdict,
-            agent_url=agent_url,
-            claimed_tier=claimed_context.effective_tier.value,
-            effective_ceiling=tier.value if tier is not None else None,
-            endpoint=endpoint,
-        )
+        is_blocked = agent is not None and agent.is_blocked
+        if not audit_blocked_only or is_blocked:
+            store = TrustVerificationStore(await get_storage())
+            await store.record_verification(
+                verdict,
+                agent_url=agent_url,
+                claimed_tier=claimed_context.effective_tier.value,
+                effective_ceiling=tier.value if tier is not None else None,
+                endpoint=endpoint,
+            )
 
-        if agent is not None and agent.is_blocked:
+        if is_blocked:
             raise HTTPException(
                 status_code=403,
                 detail="Agent is blocked. Contact the seller operator for access.",

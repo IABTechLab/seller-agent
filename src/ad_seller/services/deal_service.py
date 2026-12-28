@@ -23,6 +23,7 @@ from fastapi import HTTPException
 
 from ..models.currency import format_price, seller_currency
 from ..models.supply_chain import published_schain
+from . import order_service
 from .flight_dates import require_flight_dates
 
 logger = logging.getLogger(__name__)
@@ -273,6 +274,56 @@ async def _claim_quote(
     return bool(await storage.compare_and_set(f"quote:{quote_id}", as_read, claimed))
 
 
+async def _release_quote_claim(
+    storage: Any,
+    quote_id: str,
+    claimed: dict[str, Any],
+    as_read: dict[str, Any],
+    deal_id: str,
+) -> None:
+    """Return a quote claimed for a failed booking to the state it was read in.
+
+    Never raises, so the booking's own error is what the caller sees. A quote
+    that could not be restored is logged with the state found in storage, so
+    an operator can repair a quote left booked for a deal that does not exist.
+    """
+    try:
+        if await _claim_quote(storage, quote_id, claimed, as_read):
+            return
+        current = await storage.get_quote(quote_id)
+        logger.warning(
+            "Quote %s could not be restored after booking deal %s failed; "
+            "stored status=%s deal_id=%s",
+            quote_id,
+            deal_id,
+            current.get("status") if current else "missing",
+            current.get("deal_id") if current else None,
+        )
+    except Exception as undo_error:
+        logger.warning(
+            "Could not undo the claim on quote %s for deal %s (%s)",
+            quote_id,
+            deal_id,
+            type(undo_error).__name__,
+        )
+
+
+async def _remove_order_of_failed_booking(storage: Any, deal_data: dict[str, Any]) -> None:
+    """Delete the order opened for a booking that failed. Never raises; a failure is logged."""
+    order_id = deal_data.get("order_id")
+    if not order_id:
+        return
+    try:
+        await storage.delete_order(order_id)
+    except Exception as undo_error:
+        logger.warning(
+            "Could not remove order %s after booking deal %s failed (%s)",
+            order_id,
+            deal_data.get("deal_id"),
+            type(undo_error).__name__,
+        )
+
+
 async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, Any]:
     """Book a deal from a previously issued quote (``DealBookingRequestModel``).
 
@@ -449,22 +500,25 @@ async def book_deal(request: Any, buyer_id: Optional[str] = None) -> dict[str, A
         current = await storage.get_quote(request.quote_id)
         raise _quote_already_booked((current or {}).get("status"))
     try:
+        await order_service.open_order_for_deal(
+            storage, deal_data, reason=f"Booked from quote {request.quote_id}"
+        )
         await storage.set_quote(request.quote_id, quote, ttl=86400)
         # Store the deal in deal storage (coexists with proposal-based deals).
         # The snapshot fields land on the persisted record so
         # `honor_audience_plan_snapshot()` can read them at fulfillment time.
         await storage.set_deal(deal_id, deal_data)
     except BaseException:
+        await _release_quote_claim(storage, request.quote_id, quote, as_read, deal_id)
         try:
-            await _claim_quote(storage, request.quote_id, quote, as_read)
             await storage.delete(f"deal:{deal_id}")
         except Exception as undo_error:
             logger.warning(
-                "Could not undo the claim on quote %s for deal %s (%s)",
-                request.quote_id,
+                "Could not remove deal %s after its booking failed (%s)",
                 deal_id,
                 type(undo_error).__name__,
             )
+        await _remove_order_of_failed_booking(storage, deal_data)
         raise
     await _emit_deal_created(deal_data, source="quote")
 
@@ -498,6 +552,9 @@ async def get_deal(deal_id: str) -> dict[str, Any]:
         if datetime.utcnow() > expires:
             deal["status"] = "expired"
             await storage.set_deal(deal_id, deal)
+            await order_service.close_order_for_deal(
+                storage, deal_id, reason="Deal expired before it was activated"
+            )
 
     return deal
 
@@ -510,8 +567,8 @@ async def get_deal_performance(deal_id: str) -> dict[str, Any]:
     If GAM is configured and the deal has a linked ``gam_order_id`` (set when
     the deal is trafficked into GAM), returns real delivery data from the ad
     server via ``GAMSoapClient.get_delivery_report`` (main PR #12 wiring,
-    re-grounded in the service layer). Otherwise returns
-    placeholder stats.
+    re-grounded in the service layer), or raises 502 when the ad server can't
+    report. Otherwise returns placeholder stats.
     """
     from ..config import get_settings
     from ..storage.factory import get_storage
@@ -543,6 +600,14 @@ async def get_deal_performance(deal_id: str) -> dict[str, Any]:
             client.connect()
             report = client.get_delivery_report([str(gam_order_id)], days=30)
             client.disconnect()
+
+            # The client reports GAM failures inside the report, beside zero totals.
+            errors = [r["error"] for r in report.get("report_rows", []) if r.get("error")]
+            errors += [
+                o["line_items_error"] for o in report.get("orders", []) if o.get("line_items_error")
+            ]
+            if errors:
+                raise RuntimeError("; ".join(errors))
 
             summary = report.get("summary", {})
             impressions_served = summary.get("impressions", 0)
@@ -578,13 +643,18 @@ async def get_deal_performance(deal_id: str) -> dict[str, Any]:
                 "delivery_pacing": pacing,
                 "last_updated": now,
             }
-        except Exception:
+        except Exception as exc:
             logger.exception(
-                "GAM delivery report failed for deal %s (order %s) — "
-                "falling back to placeholder stats",
-                deal_id,
-                gam_order_id,
+                "GAM delivery report failed for deal %s (order %s)", deal_id, gam_order_id
             )
+            # Zeros would read as "not delivering" for a deal that may be.
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "error": "delivery_report_unavailable",
+                    "message": f"The ad server could not report delivery for deal '{deal_id}'.",
+                },
+            ) from exc
 
     # Fallback: placeholder stats (GAM not configured or order not yet trafficked)
     return {
@@ -644,12 +714,9 @@ async def create_deal_from_template(
     (EP-3.3) instead of running ProductSetupFlow per request.
     Returns the created deal data dict (includes ``schain``).
     """
-    from ..engines.pricing_rules_engine import PricingRulesEngine
-    from ..models.pricing_tiers import TieredPricingConfig
     from ..models.quotes import DealBookingStatus
     from ..storage.factory import get_storage
 
-    deal_type_map = _quote_deal_type_map()
     deal_type_str = _normalize_deal_type_code(request.deal_type)
     if deal_type_str is None:
         raise HTTPException(
@@ -680,41 +747,10 @@ async def create_deal_from_template(
             },
         )
 
-    # Calculate price. Base price is the operator rate card's override
-    # when one is stored and matches this product's inventory type
-    # (issue #69), else honest catalog pricing: base_cpm falling back to
-    # floor_cpm; unpriced products with no matching rate card entry are
-    # still a 422, never a fabricated price.
-    from . import rate_card_service
-
-    config = TieredPricingConfig(seller_organization_id="default")
-    engine = PricingRulesEngine(config)
-    deal_type_enum = deal_type_map[deal_type_str]
-
-    decision = engine.calculate_price(
-        product_id=request.product_id,
-        base_price=await rate_card_service.resolve_base_cpm(product),
-        buyer_context=buyer_context,
-        deal_type=deal_type_enum,
-        volume=request.impressions or 0,
-        inventory_type=product.inventory_type,
+    final_cpm = await _seller_cpm(
+        product, request.product_id, deal_type_str, request.impressions, buyer_context
     )
-
-    final_cpm = decision.final_price
-
-    # Check max_cpm against floor
-    if request.max_cpm is not None and request.max_cpm < final_cpm:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": "below_floor_price",
-                "message": f"Buyer max CPM {format_price(request.max_cpm, seller_currency())} is below seller minimum {format_price(final_cpm, seller_currency())}.",
-                "seller_minimum_cpm": final_cpm,
-                "buyer_max_cpm": request.max_cpm,
-                "product_id": request.product_id,
-                "deal_type": deal_type_str,
-            },
-        )
+    _check_buyer_max_cpm(request.max_cpm, final_cpm, request.product_id, deal_type_str)
 
     # Auto-book: generate deal directly (skip separate quote step)
     now = datetime.utcnow()
@@ -749,10 +785,121 @@ async def create_deal_from_template(
     deal_data["schain"] = _build_seller_schain()
 
     storage = await get_storage()
+    await order_service.open_order_for_deal(storage, deal_data, reason="Booked from template")
     await storage.set_deal(deal_id, deal_data)
     await _emit_deal_created(deal_data, source="template")
 
     return deal_data
+
+
+async def _seller_cpm(
+    product: Any,
+    product_id: str,
+    deal_type: str,
+    impressions: Optional[int],
+    buyer_context: Any,
+) -> float:
+    """The seller's CPM for these terms at the buyer's verified tier.
+
+    Base price is the operator rate card's override when one is stored and
+    matches this product's inventory type (issue #69), else honest catalog
+    pricing: base_cpm falling back to floor_cpm; unpriced products with no
+    matching rate card entry are still a 422, never a fabricated price.
+    """
+    from ..engines.pricing_rules_engine import PricingRulesEngine
+    from ..models.pricing_tiers import TieredPricingConfig
+    from . import rate_card_service
+
+    engine = PricingRulesEngine(TieredPricingConfig(seller_organization_id="default"))
+    decision = engine.calculate_price(
+        product_id=product_id,
+        base_price=await rate_card_service.resolve_base_cpm(product),
+        buyer_context=buyer_context,
+        deal_type=_quote_deal_type_map()[deal_type],
+        volume=impressions or 0,
+        inventory_type=product.inventory_type,
+    )
+    return float(decision.final_price)
+
+
+def _check_buyer_max_cpm(
+    max_cpm: Optional[float], seller_cpm: float, product_id: str, deal_type: str
+) -> None:
+    """Reject a buyer whose maximum CPM is below the seller's price (422)."""
+    if max_cpm is not None and max_cpm < seller_cpm:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "below_floor_price",
+                "message": f"Buyer max CPM {format_price(max_cpm, seller_currency())} is below seller minimum {format_price(seller_cpm, seller_currency())}.",
+                "seller_minimum_cpm": seller_cpm,
+                "buyer_max_cpm": max_cpm,
+                "product_id": product_id,
+                "deal_type": deal_type,
+            },
+        )
+
+
+def _curated_migration_price(
+    curator: dict[str, Any],
+    product: Any,
+    stored_base_cpm: Optional[float],
+    impressions: Optional[int],
+) -> dict[str, Any]:
+    """Re-price a curated deal as it was created: base price plus the curator's fee.
+
+    The base is the product's priceable CPM, or the stored base when the
+    deal has no catalog product. The curator must still be registered and
+    active, as at creation.
+    """
+    from .catalog_service import priceable_cpm
+    from .curator_registry import build_curator_registry
+
+    if product is not None:
+        base_cpm = priceable_cpm(product)
+    elif stored_base_cpm is not None:
+        base_cpm = float(stored_base_cpm)
+    else:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "curated_base_price_unknown",
+                "message": "Curated deal has no product and no stored base price to re-price from.",
+            },
+        )
+
+    registry = build_curator_registry()
+    try:
+        registered = registry.get(curator.get("curator_id", ""))
+    except KeyError:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "error": "curator_not_found",
+                "message": f"Curator '{curator.get('curator_id')}' not registered.",
+            },
+        )
+    if not registered.is_active:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "curator_inactive",
+                "message": f"Curator '{registered.name}' is not active.",
+            },
+        )
+
+    curated = registry.create_curated_deal(
+        curator_id=registered.curator_id,
+        deal_id="pending",
+        base_cpm=base_cpm,
+        impressions=impressions or 0,
+    )
+    return {
+        "base_cpm": base_cpm,
+        "curator_fee_cpm": curated.curator_fee_cpm,
+        "total_cpm": curated.total_cpm,
+        "curator": {**curator, "fee": registered.fee.model_dump()},
+    }
 
 
 def _quote_deal_type_map():
@@ -911,10 +1058,14 @@ async def bulk_deal_operations(
                     )
                     continue
                 try:
+                    await order_service.open_order_for_deal(
+                        storage, deal_data, reason=f"Bulk booking from quote {op.quote_id}"
+                    )
                     await storage.set_quote(op.quote_id, quote)
                     await storage.set_deal(deal_id, deal_data)
                 except Exception:
-                    await _claim_quote(storage, op.quote_id, quote, as_read)
+                    await _release_quote_claim(storage, op.quote_id, quote, as_read, deal_id)
+                    await _remove_order_of_failed_booking(storage, deal_data)
                     raise
                 await _emit_deal_created(deal_data, source="bulk")
 
@@ -952,6 +1103,9 @@ async def bulk_deal_operations(
                 deal["cancelled_at"] = datetime.utcnow().isoformat() + "Z"
                 deal["cancel_reason"] = op.notes or "Cancelled via bulk operation"
                 await storage.set_deal(op.deal_id, deal)
+                await order_service.close_order_for_deal(
+                    storage, op.deal_id, reason=f"Deal cancelled: {deal['cancel_reason']}"
+                )
 
                 results.append(_result(i, "cancel", True, deal_id=op.deal_id))
 
@@ -1700,11 +1854,15 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
     }
 
     storage = await get_storage()
+    await order_service.open_order_for_deal(
+        storage, deal_data, reason=f"Curated deal by {curator.curator_id}"
+    )
     await storage.set_deal(deal_id, deal_data)
     await _emit_deal_created(deal_data, source="curated")
 
     return {
         "deal_id": deal_id,
+        "order_id": deal_data["order_id"],
         "status": "confirmed",
         "deal_type": request.deal_type,
         "pricing": {
@@ -1730,8 +1888,26 @@ async def create_curated_deal(request: Any, catalog: dict[str, Any]) -> dict[str
 # =============================================================================
 
 
-async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
-    """Migrate (replace) an existing deal with a new one, keeping lineage."""
+async def migrate_deal(
+    deal_id: str,
+    request: Any,
+    catalog: dict[str, Any],
+    buyer_context: Any = None,
+) -> dict[str, Any]:
+    """Migrate (replace) an existing deal with a new one, keeping lineage.
+
+    The replacement keeps the agreed price when its product, deal type and
+    impression goal are unchanged and that price still clears the product
+    floor (the global floor when the deal has no catalog product).
+    Otherwise it is priced by the pricing engine for the new terms at the
+    buyer's verified tier (PUBLIC when ``buyer_context`` is None), as a
+    template booking is; a curated deal is re-priced as it was created,
+    the product's base price plus the curator's fee, and stays curated.
+    ``max_cpm`` is only the buyer's cap: a price above it is a 422
+    ``below_floor_price`` and nothing is stored.
+    """
+    from ..models.buyer_identity import BuyerContext, BuyerIdentity
+    from ..models.pricing_tiers import TieredPricingConfig
     from ..storage.factory import get_storage
 
     storage = await get_storage()
@@ -1774,20 +1950,98 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
 
     old_product = old_deal.get("product") if isinstance(old_deal.get("product"), dict) else {}
 
+    old_product_id = old_deal.get("product_id") or old_product.get("product_id")
+    old_impressions = old_deal.get("impressions") or old_terms.get("impressions")
+    old_type = str(old_deal.get("deal_type") or "PD")
+    product_id: str = request.product_id or old_product_id or ""
+    impressions = request.impressions or old_impressions
+    deal_type = _normalize_deal_type_code(str(request.deal_type or old_type))
+    if request.deal_type and deal_type is None:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "invalid_deal_type",
+                "message": f"Deal type must be one of: PG, PD, PA. Got: {request.deal_type}",
+            },
+        )
+
+    product = catalog["products"].get(product_id) if product_id else None
+    product_not_found = HTTPException(
+        status_code=404,
+        detail={
+            "error": "product_not_found",
+            "message": f"Product '{product_id}' not found in catalog.",
+        },
+    )
+    if request.product_id and product is None:
+        raise product_not_found
+    if deal_type == "PG" and not impressions:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "pg_requires_impressions",
+                "message": "Programmatic Guaranteed deals require an impressions count.",
+            },
+        )
+
+    old_cpm = _stored_deal_cpm(old_deal)
+    floor = max(
+        float(product.floor_cpm or 0) if product else 0.0,
+        TieredPricingConfig(seller_organization_id="default").global_floor_cpm,
+    )
+    same_terms = (
+        product_id == (old_product_id or "")
+        and impressions == old_impressions
+        and (request.deal_type is None or deal_type == _normalize_deal_type_code(old_type))
+    )
+    curator = old_deal.get("curator") if isinstance(old_deal.get("curator"), dict) else None
+    curated_fields: dict[str, Any] = {}
+    if same_terms and old_cpm is not None and old_cpm >= floor:
+        price, basis = float(old_cpm), "carried_over"
+        if curator:
+            curated_fields = {
+                "base_cpm": old_deal.get("base_cpm"),
+                "curator_fee_cpm": old_deal.get("curator_fee_cpm"),
+                "total_cpm": price,
+                "curator": curator,
+            }
+    elif curator:
+        if product_id and product is None:
+            raise product_not_found
+        curated_fields = _curated_migration_price(
+            curator, product, old_deal.get("base_cpm"), impressions
+        )
+        price, basis = curated_fields["total_cpm"], "repriced"
+    else:
+        if product is None:
+            raise product_not_found
+        if deal_type is None:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "error": "invalid_deal_type",
+                    "message": f"Deal type must be one of: PG, PD, PA. Got: {old_type}",
+                },
+            )
+        context = buyer_context or BuyerContext(identity=BuyerIdentity(), is_authenticated=False)
+        price = await _seller_cpm(product, product_id, deal_type, impressions, context)
+        basis = "repriced"
+    if curator:
+        curated_fields["curator_targeting"] = old_deal.get("curator_targeting")
+    _check_buyer_max_cpm(request.max_cpm, price, product_id, deal_type or old_type)
+
     new_deal = {
         "deal_id": new_deal_id,
-        "deal_type": request.deal_type or old_deal.get("deal_type", "PD"),
+        "deal_type": deal_type or old_type,
         "status": "confirmed",
-        "product_id": request.product_id
-        or old_deal.get("product_id")
-        or old_product.get("product_id"),
-        "actual_price_cpm": request.max_cpm
-        if request.max_cpm is not None
-        else _stored_deal_cpm(old_deal),
-        "currency": seller_currency()
-        if request.max_cpm is not None
-        else _stored_deal_currency(old_deal),
-        "impressions": request.impressions or _stored_deal_term(old_deal, "impressions"),
+        "product_id": product_id,
+        "actual_price_cpm": price,
+        "migration_pricing": {"basis": basis, "previous_cpm": old_cpm},
+        **curated_fields,
+        "currency": _stored_deal_currency(old_deal)
+        if basis == "carried_over"
+        else seller_currency(),
+        "impressions": impressions,
         "flight_start": flight_start,
         "flight_end": flight_end,
         "buyer_seat_ids": request.buyer_seat_ids or old_deal.get("buyer_seat_ids", []),
@@ -1807,6 +2061,9 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
             _template_deal_openrtb(new_deal_id, code, new_deal["actual_price_cpm"], new_deal)
         )
 
+    await order_service.open_order_for_deal(
+        storage, new_deal, reason=f"Replacement for deal {deal_id}"
+    )
     await storage.set_deal(new_deal_id, new_deal)
 
     # Deprecate old deal
@@ -1815,6 +2072,9 @@ async def migrate_deal(deal_id: str, request: Any) -> dict[str, Any]:
     old_deal["deprecated_reason"] = request.reason or "Replaced by migration"
     old_deal["replacement_deal_id"] = new_deal_id
     await storage.set_deal(deal_id, old_deal)
+    await order_service.close_order_for_deal(
+        storage, deal_id, reason=f"Deal replaced by {new_deal_id}"
+    )
     await _emit_deal_created(new_deal, source="migration")
 
     return {
@@ -1863,6 +2123,9 @@ async def deprecate_deal(deal_id: str, request: Any) -> dict[str, Any]:
         deal["replacement_deal_id"] = request.replacement_deal_id
 
     await storage.set_deal(deal_id, deal)
+    await order_service.close_order_for_deal(
+        storage, deal_id, reason=f"Deal deprecated: {request.reason}"
+    )
 
     return {
         "deal_id": deal_id,

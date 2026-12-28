@@ -43,6 +43,7 @@ from tests.unit.test_deal_booking_endpoints import (  # noqa: E402
     _authenticate,
     _make_available_quote,
 )
+from tests.unit.test_trust_tier_verification import _mock_catalog  # noqa: E402
 
 
 def _settings(**overrides):
@@ -650,6 +651,6 @@ class TestPreUpgradeDealsPublishNoPlaceholder:
             patch("ad_seller.storage.factory.get_storage", AsyncMock(return_value=mock_storage)),
             patch("ad_seller.events.helpers.emit_event", AsyncMock()),
         ):
-            result = await deal_service.migrate_deal("D-OLD", request)
+            result = await deal_service.migrate_deal("D-OLD", request, _mock_catalog())
         assert result["new_deal"]["schain"] == expected
         assert mock_storage._store[f"deal:{result['new_deal_id']}"]["schain"] == expected
