@@ -10,12 +10,16 @@ decision submission, and flow resumption after a decision.
 import asyncio
 import logging
 import uuid
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
 from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
+
+# A claimed approval younger than this may still have its SSP create in flight.
+RELEASE_MIN_AGE = timedelta(minutes=5)
 
 
 async def list_pending_approvals() -> dict[str, Any]:
@@ -132,7 +136,39 @@ async def resume_flow(approval_id: str) -> dict[str, Any]:
     )
 
 
-async def _transition_approval(request, status, *, resume_token=None):
+async def release_approval(approval_id: str) -> dict[str, Any]:
+    """Release an approval whose resume claimed it and never finished.
+
+    The approval moves to ``outcome_unknown``, not ``approved``: the next resume
+    looks the deal up in the SSP and only allows a new create if it is absent.
+    """
+    from ..events.approval import ApprovalGate
+    from ..events.models import ApprovalStatus
+    from ..storage.factory import get_storage
+
+    request = await ApprovalGate(await get_storage()).get_request(approval_id)
+    if not request:
+        raise HTTPException(status_code=404, detail="Approval not found")
+    if request.status != ApprovalStatus.CONSUMED:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only a consumed approval can be released, not '{request.status.value}'",
+        )
+    if request.ssp_deal_id:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Approval already created SSP deal {request.ssp_deal_id}",
+        )
+    if request.consumed_at and datetime.utcnow() - request.consumed_at < RELEASE_MIN_AGE:
+        raise HTTPException(
+            status_code=409,
+            detail="The SSP create may still be running; try again in a few minutes",
+        )
+    released = await _transition_approval(request, ApprovalStatus.OUTCOME_UNKNOWN)
+    return released.model_dump(mode="json")
+
+
+async def _transition_approval(request, status, *, resume_token=None, **fields):
     """Update only the exact approval attempt this caller owns."""
     from ..events.models import ApprovalRequest
     from ..storage.factory import get_storage
@@ -143,7 +179,7 @@ async def _transition_approval(request, status, *, resume_token=None):
     if current is None or ApprovalRequest.model_validate(current) != request:
         raise HTTPException(status_code=409, detail="Approval changed or has already been resumed")
     updated = request.model_copy(
-        update={"status": status, "resume_token": resume_token or request.resume_token}
+        update={"status": status, "resume_token": resume_token or request.resume_token, **fields}
     )
     if not await storage.compare_and_set(key, current, updated.model_dump(mode="json")):
         raise HTTPException(status_code=409, detail="Approval changed or has already been resumed")
@@ -260,8 +296,28 @@ async def _resume_ssp_distribution(request, response):
         raise HTTPException(status_code=409, detail="Approval is not ready to resume")
     previous_status = request.status
     request = await _transition_approval(
-        request, ApprovalStatus.CONSUMED, resume_token=str(uuid.uuid4())
+        request,
+        ApprovalStatus.CONSUMED,
+        resume_token=str(uuid.uuid4()),
+        consumed_at=datetime.utcnow(),
     )
+
+    async def _record(result) -> dict[str, Any]:
+        # The deal exists in the SSP by now, so a failed write must not hide it.
+        try:
+            await _transition_approval(
+                request,
+                ApprovalStatus.CONSUMED,
+                ssp_deal_id=result.deal_id,
+                external_deal_id=result.external_deal_id or "",
+            )
+        except Exception:
+            logger.exception(
+                "Approval %s created SSP deal %s but could not record it",
+                request.approval_id,
+                result.deal_id,
+            )
+        return _success(result)
 
     if previous_status == ApprovalStatus.OUTCOME_UNKNOWN:
         # A previous create may or may not have landed. Only look the deal up here; never
@@ -278,7 +334,7 @@ async def _resume_ssp_distribution(request, response):
             await _transition_approval(request, ApprovalStatus.OUTCOME_UNKNOWN)
             raise
         if existing is not None:
-            return _success(existing)
+            return await _record(existing)
         await _transition_approval(request, ApprovalStatus.APPROVED)
         raise HTTPException(
             status_code=409,
@@ -304,13 +360,11 @@ async def _resume_ssp_distribution(request, response):
         await _transition_approval(request, ApprovalStatus.APPROVED)
         raise
 
-    return _success(result)
+    return await _record(result)
 
 
 async def _resume_proposal_flow(request, response):
     """Resume a proposal handling flow after approval decision."""
-    from datetime import datetime
-
     from ..events.helpers import emit_event
     from ..events.models import EventType
     from ..flows.proposal_handling_flow import ProposalHandlingFlow, ProposalState

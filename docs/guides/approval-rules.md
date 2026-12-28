@@ -176,6 +176,23 @@ and returns the final proposal response to the caller.
     You must call `/decide` before `/resume`. Calling `/resume` on a still-pending
     approval returns a 400 error: `"Approval has not been decided yet. Call /decide first."`
 
+### Release a Stuck SSP Approval
+
+Resuming an SSP distribution approval marks it `consumed` before calling the
+SSP. On success the record keeps `ssp_deal_id` and `external_deal_id`. If the
+server stopped before the call finished, the approval stays `consumed` with no
+deal id. After five minutes an operator can release it:
+
+```bash
+curl -X POST http://localhost:8000/approvals/{approval_id}/release
+curl -X POST http://localhost:8000/approvals/{approval_id}/resume
+```
+
+Release sets the status to `outcome_unknown`. The resume looks the deal up in
+the SSP first; if none exists, the approval returns to `approved` and can be
+resumed again to create it. Approvals consumed before deal ids were recorded
+also have none, so check the SSP before releasing one of those.
+
 ---
 
 ## Timeout Behavior

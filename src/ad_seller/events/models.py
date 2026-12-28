@@ -123,8 +123,14 @@ class ApprovalRequest(BaseModel):
     proposal_id: str = ""
     deal_id: str = ""
     status: ApprovalStatus = ApprovalStatus.PENDING
+    # The ApprovalResponse, stored here so one write records it with the status.
+    response: Optional[dict[str, Any]] = None
     # Retained across retries so stale resumes cannot claim a later attempt.
     resume_token: Optional[str] = None
+    # When a resume last claimed this approval, and the SSP deal it produced.
+    consumed_at: Optional[datetime] = None
+    ssp_deal_id: str = ""
+    external_deal_id: str = ""
     created_at: datetime = Field(default_factory=datetime.utcnow)
     expires_at: Optional[datetime] = None
     context: dict[str, Any] = Field(default_factory=dict)

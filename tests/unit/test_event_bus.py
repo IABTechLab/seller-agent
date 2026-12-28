@@ -137,6 +137,12 @@ class _InMemoryStorage:
     async def set(self, key, value, ttl=None):
         self._data[key] = value
 
+    async def compare_and_set(self, key, expected, value):
+        if self._data.get(key) != expected:
+            return False
+        self._data[key] = value
+        return True
+
     async def delete(self, key):
         return self._data.pop(key, None) is not None
 

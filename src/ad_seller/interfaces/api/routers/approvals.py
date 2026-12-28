@@ -78,3 +78,16 @@ async def resume_flow(
     crew evaluations.
     """
     return await approval_service.resume_flow(approval_id)
+
+
+@router.post("/approvals/{approval_id}/release", tags=["Approvals"])
+async def release_approval(
+    approval_id: str,
+    _principal: ApiKeyRecord = Depends(require_operator_key),
+):
+    """Release a consumed approval whose SSP create never finished.
+
+    Requires an operator credential. The approval becomes ``outcome_unknown``;
+    resume it to check the SSP for the deal before any new create.
+    """
+    return await approval_service.release_approval(approval_id)
