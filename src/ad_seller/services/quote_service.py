@@ -234,11 +234,13 @@ async def create_quote(
 
     # Record in quote history for pricing verification (Layer 4)
     from ..storage.quote_history import QuoteHistoryStore
+    from .negotiation_service import _verified_negotiation_owner
 
     quote_history = QuoteHistoryStore(storage)
     await quote_history.record_quote(
         quote_id=quote_id,
         buyer_id=buyer_context.get_pricing_key(),
+        negotiation_owner=_verified_negotiation_owner(buyer_context),
         product_id=request.product_id,
         quoted_cpm=final_cpm,
         expires_at=expires_at,

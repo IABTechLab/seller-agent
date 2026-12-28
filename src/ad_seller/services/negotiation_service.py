@@ -153,6 +153,10 @@ async def _verify_quote_binding(storage: Any, quote_id: str, buyer_context: Any)
     if quote is None and history_record is None:
         raise HTTPException(status_code=404, detail=_quote_not_found_detail(quote_id))
 
+    if history_record and history_record.get("negotiation_owner"):
+        if history_record["negotiation_owner"] != _verified_negotiation_owner(buyer_context):
+            raise HTTPException(status_code=404, detail=_quote_not_found_detail(quote_id))
+        return
     quoted_buyer_id = history_record.get("buyer_id") if history_record else None
     if not quoted_buyer_id or quoted_buyer_id == "public":
         return
@@ -165,6 +169,68 @@ async def _verify_quote_binding(storage: Any, quote_id: str, buyer_context: Any)
     )
     if quoted_buyer_id != caller_key:
         raise HTTPException(status_code=404, detail=_quote_not_found_detail(quote_id))
+
+
+def _verified_negotiation_owner(buyer_context: Any) -> Optional[str]:
+    """Only a seller-issued credential establishes negotiation ownership."""
+    if (
+        buyer_context is None
+        or getattr(buyer_context, "authentication_method", None) != "api_key"
+        or getattr(buyer_context, "is_authenticated", False) is not True
+    ):
+        return None
+    from .deal_lifecycle_service import owner_identity
+
+    return owner_identity(buyer_context.identity)
+
+
+def _negotiation_not_found() -> HTTPException:
+    return HTTPException(status_code=404, detail="No negotiation found for this proposal")
+
+
+async def _require_negotiation_owner(
+    storage: Any,
+    proposal_id: str,
+    buyer_context: Any,
+    history: Optional[dict[str, Any]],
+) -> str:
+    """Resolve ownership from stored verified identity, before any mutation.
+
+    Legacy proposal buyer_id is request text. A quote supplied in the current
+    message, or bound by the old vulnerable path, cannot authenticate its owner.
+    A quote-led key can be recovered from that quote's own issuance history.
+    """
+    caller = _verified_negotiation_owner(buyer_context)
+    if caller is None:
+        raise _negotiation_not_found()
+    proposal = await storage.get_proposal(proposal_id)
+    owners = [
+        record["negotiation_owner"]
+        for record in (proposal, history)
+        if isinstance(record, dict) and record.get("negotiation_owner") is not None
+    ]
+    if owners:
+        if any(owner != caller for owner in owners):
+            raise _negotiation_not_found()
+        return caller
+    if isinstance(proposal, dict):
+        # Existing proposal bodies never proved who submitted them.
+        raise _negotiation_not_found()
+    from ..storage.quote_history import QuoteHistoryStore
+
+    issued = await QuoteHistoryStore(storage).get_quote(proposal_id)
+    if not isinstance(issued, dict) or issued.get("negotiation_owner") != caller:
+        raise _negotiation_not_found()
+    return caller
+
+
+async def verify_negotiation_owner(proposal_id: str, buyer_context: Any) -> str:
+    """Authorize an endpoint before returning an idempotent negotiation replay."""
+    from ..storage.factory import get_storage
+
+    storage = await get_storage()
+    history = await storage.get_negotiation(proposal_id)
+    return await _require_negotiation_owner(storage, proposal_id, buyer_context, history)
 
 
 async def submit_proposal(
@@ -233,6 +299,7 @@ async def submit_proposal(
         {
             **proposal_data,
             "proposal_id": proposal_id,
+            "negotiation_owner": _verified_negotiation_owner(buyer_context),
             "recommendation": result.get("recommendation"),
             "status": result.get("status"),
         },
@@ -248,6 +315,10 @@ async def submit_proposal(
     # round numbering) instead of silently starting over.
     flow_history = result.pop("_negotiation_history", None)
     if flow_history:
+        flow_history = {
+            **flow_history,
+            "negotiation_owner": _verified_negotiation_owner(buyer_context),
+        }
         await _persist_negotiation(storage, proposal_id, flow_history)
     quote_history = QuoteHistoryStore(storage)
     verification = await quote_history.verify_pricing(
@@ -342,6 +413,9 @@ async def counter_proposal(
 
     # Load existing negotiation or start new one
     existing = await storage.get_negotiation(proposal_id)
+    negotiation_owner = await _require_negotiation_owner(
+        storage, proposal_id, buyer_context, existing
+    )
     if existing:
         history = NegotiationHistory(**existing)
         if history.status != "active":
@@ -400,6 +474,8 @@ async def counter_proposal(
                 "base_price": history.base_price,
             },
         )
+
+    history.negotiation_owner = negotiation_owner
 
     # Retain the quote this negotiation concerns. Backfills a negotiation
     # opened before the quote was named; first one seen wins. Binding is
@@ -493,7 +569,11 @@ async def apply_terminal_action(
     storage = await get_storage()
     data = await storage.get_negotiation(proposal_id)
     if data:
+        negotiation_owner = await _require_negotiation_owner(
+            storage, proposal_id, buyer_context, data
+        )
         history = NegotiationHistory(**data)
+        history.negotiation_owner = negotiation_owner
         if history.status == "active" and action in ("accept", "reject"):
             if quote_id and not history.quote_id:
                 await _verify_quote_binding(storage, quote_id, buyer_context)

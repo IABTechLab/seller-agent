@@ -354,6 +354,9 @@ All notable changes to the IAB Tech Lab Seller Agent are documented here.
   rejected (the known names are `APPROVAL_FLOWS`, returned by
   `list_configurable_flows`), `timeout_hours` now takes effect and must
   be at least 1, and spaces in `required_flows` are trimmed.
+- Restrict negotiation status, changes and replays to the verified agency,
+  advertiser and seat that started the negotiation. Legacy records without
+  a verified owner require a new proposal or quote.
 - GAM inventory sync no longer fails on every run with a 400 ("HAS
   operator only supports repeated fields or singular string fields")
   (#127). The sync asked the Ad Manager REST API for

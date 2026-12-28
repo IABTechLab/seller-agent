@@ -55,6 +55,7 @@ class QuoteHistoryStore:
         product_id: str,
         quoted_cpm: float,
         expires_at: Optional[datetime] = None,
+        negotiation_owner: Optional[str] = None,
     ) -> dict:
         """Persist a quote to history when the seller issues it.
 
@@ -64,6 +65,7 @@ class QuoteHistoryStore:
             product_id: Product the quote is for.
             quoted_cpm: The final CPM in the quote.
             expires_at: When the quote expires (optional).
+            negotiation_owner: Verified identity, separate from the pricing index.
 
         Returns:
             The stored quote history record.
@@ -77,6 +79,9 @@ class QuoteHistoryStore:
             "quoted_at": now.isoformat(),
             "expires_at": expires_at.isoformat() if expires_at else None,
         }
+
+        if negotiation_owner:
+            record["negotiation_owner"] = negotiation_owner
 
         # Store by quote_id
         await self._storage.set(f"quote_history:{quote_id}", record)

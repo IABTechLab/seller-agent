@@ -77,6 +77,7 @@ def _stored_negotiation() -> dict:
             )
         ],
     )
+    history.negotiation_owner = "agency:agency-leak-1"
     return history.model_dump(mode="json")
 
 
@@ -215,6 +216,7 @@ def _engine_negotiation():
     )
     engine_round = engine.evaluate_buyer_offer(history, BELOW_FLOOR_OFFER)
     history = engine.record_round(history, engine_round)
+    history.negotiation_owner = "agency:agency-leak-1"
     return history.model_dump(mode="json"), engine_round
 
 
