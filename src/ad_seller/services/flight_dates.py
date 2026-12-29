@@ -5,10 +5,13 @@ are inclusive. "Today" is the UTC date, with one day of grace so a start of
 today in any time zone (UTC-12 to UTC+14) is accepted.
 """
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Optional
 
 from fastapi import HTTPException
+from pydantic import TypeAdapter
+
+_FLIGHT_DATE = TypeAdapter(date)
 
 DEFAULT_FLIGHT_DAYS = 30
 START_GRACE_DAYS = 1
@@ -23,7 +26,7 @@ class FlightDateError(ValueError):
         super().__init__(message)
 
 
-def _parse(value: object, field: str) -> date:
+def parse_flight_date(value: object, field: str) -> date:
     """A flight date from a date, or an ISO 8601 date-time at midnight.
 
     Same rule as the shared ``QuoteRequest`` model, so quotes and proposals
@@ -34,19 +37,12 @@ def _parse(value: object, field: str) -> date:
         return value.date()
     if isinstance(value, date):
         return value
-    if isinstance(value, str):
-        text = value.strip()
+    # Pydantic also accepts numeric Unix timestamps. Flight inputs are ISO dates.
+    if isinstance(value, str) and value[4:5] == "-":
         try:
-            return date.fromisoformat(text)
+            return _FLIGHT_DATE.validate_python(value)
         except ValueError:
             pass
-        try:
-            moment = datetime.fromisoformat(text)
-        except ValueError:
-            pass
-        else:
-            if moment.time() == time():
-                return moment.date()
     raise FlightDateError(
         "invalid_flight_dates",
         f"{field} must be a YYYY-MM-DD date or a date-time at midnight, got {value!r}.",
@@ -75,11 +71,11 @@ def resolve_flight_dates(
             more than ``START_GRACE_DAYS`` before today.
     """
     today = today or datetime.utcnow().date()
-    start = today if flight_start in (None, "") else _parse(flight_start, "flight_start")
+    start = today if flight_start in (None, "") else parse_flight_date(flight_start, "flight_start")
     end = (
         start + timedelta(days=DEFAULT_FLIGHT_DAYS)
         if flight_end in (None, "")
-        else _parse(flight_end, "flight_end")
+        else parse_flight_date(flight_end, "flight_end")
     )
     earliest = today - timedelta(days=START_GRACE_DAYS)
     if start < earliest and not allow_past_start:

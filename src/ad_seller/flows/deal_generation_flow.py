@@ -78,6 +78,23 @@ class DealGenerationFlow(Flow[DealGenerationState]):
             if status != "accepted":
                 self.state.errors.append(f"Proposal {self.state.proposal_id} is not accepted")
                 self.state.status = ExecutionStatus.FAILED
+                return
+
+        # Accepted proposals can predate validation. Preserve their original
+        # calendar dates without applying today's booking window again.
+        from ..services.flight_dates import FlightDateError, parse_flight_date
+
+        try:
+            dates = {
+                key: parse_flight_date(self.state.proposal_data[key], key).isoformat()
+                for key in ("start_date", "end_date")
+                if self.state.proposal_data.get(key) not in (None, "")
+            }
+        except FlightDateError as exc:
+            self.state.errors.append(exc.message)
+            self.state.status = ExecutionStatus.FAILED
+            return
+        self.state.proposal_data.update(dates)
 
     @listen(validate_proposal)
     async def determine_deal_type(self) -> None:

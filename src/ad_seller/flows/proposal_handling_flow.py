@@ -137,11 +137,13 @@ class ProposalHandlingFlow(Flow[ProposalState]):
         from ..services.flight_dates import FlightDateError, resolve_flight_dates
 
         try:
-            resolve_flight_dates(
+            start_date, end_date = resolve_flight_dates(
                 self.state.proposal_data["start_date"], self.state.proposal_data["end_date"]
             )
         except FlightDateError as exc:
             self._fail_stage("receive_proposal", exc.code, exc.message)
+        else:
+            self.state.proposal_data.update(start_date=start_date, end_date=end_date)
 
     @listen(receive_proposal)
     async def validate_product(self) -> None:
