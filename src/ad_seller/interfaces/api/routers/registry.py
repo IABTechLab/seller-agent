@@ -30,6 +30,7 @@ async def agent_card():
         AgentSkill,
     )
     from ....models.audience_capabilities import build_capability_audience_block
+    from ....models.supply_chain import resolve_seller_identity
 
     settings = deps._get_api_settings()
 
@@ -41,6 +42,10 @@ async def agent_card():
     except Exception:
         inventory_types = {"display", "video", "ctv", "native", "mobile_app"}
 
+    # The publisher as sellers.json / the supply chain name it, never the
+    # SELLER_ORGANIZATION_NAME placeholder.
+    identity = resolve_seller_identity(settings)
+
     card = AgentCard(
         name=settings.seller_agent_name,
         description=(
@@ -51,7 +56,7 @@ async def agent_card():
         url=settings.seller_agent_url,
         version=__version__,
         provider=AgentProvider(
-            name=settings.seller_organization_name,
+            name=identity.name or identity.domain or settings.seller_agent_name,
             url=settings.seller_agent_url,
         ),
         capabilities=AgentCapabilities(

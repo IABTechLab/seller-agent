@@ -220,7 +220,7 @@ class Settings(BaseSettings):
     # IAB Deals MCP (deals-api-mcp server — HTTP Streamable transport)
     deals_api_mcp_url: Optional[str] = None  # e.g. http://localhost:3100/mcp
     deals_api_mcp_key: Optional[str] = None  # IAB_DEALS_API_KEY on the MCP server
-    deals_api_mcp_seller_origin: str = "publisher.example.com"  # origin field for deals_create
+    deals_api_mcp_seller_origin: Optional[str] = None  # deals_create origin; SELLER_DOMAIN if unset
 
     # Pricing Configuration
     default_currency: str = "USD"

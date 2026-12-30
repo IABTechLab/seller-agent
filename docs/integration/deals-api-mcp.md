@@ -38,7 +38,7 @@ DEALS_API_MCP_KEY=                        # omit for NODE_ENV=demo
 |----------|-------------|
 | `DEAL_SYNC_CONNECTORS` | Comma-separated list of active deal-sync providers. Include `deals_api_mcp` to enable. |
 | `DEALS_API_MCP_URL` | Full URL of the deals-api-mcp `/mcp` endpoint |
-| `DEALS_API_MCP_SELLER_ORIGIN` | Publisher domain stamped on every created deal |
+| `DEALS_API_MCP_SELLER_ORIGIN` | Publisher domain stamped on every created deal. Defaults to `SELLER_DOMAIN`; if neither is set, the connector is not registered and a warning is logged |
 | `DEALS_API_MCP_KEY` | Auth key. Required when `NODE_ENV=production`; omit in demo mode |
 
 ## Operations

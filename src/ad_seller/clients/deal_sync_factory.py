@@ -39,12 +39,20 @@ def build_deal_sync_registry(settings: Any = None) -> DealSyncRegistry:
                 logger.warning("deals_api_mcp configured but DEALS_API_MCP_URL not set")
                 continue
 
+            origin = settings.deals_api_mcp_seller_origin or settings.seller_domain
+            if not origin:
+                logger.warning(
+                    "deals_api_mcp configured but neither DEALS_API_MCP_SELLER_ORIGIN "
+                    "nor SELLER_DOMAIN is set"
+                )
+                continue
+
             registry.register(
                 name_lower,
                 DealsAPIMCPClient(
                     mcp_url=settings.deals_api_mcp_url,
                     api_key=settings.deals_api_mcp_key,
-                    seller_origin=settings.deals_api_mcp_seller_origin,
+                    seller_origin=origin,
                 ),
             )
             logger.info("Registered deal-sync connector: %s", name_lower)
