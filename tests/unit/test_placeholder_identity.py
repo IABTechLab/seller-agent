@@ -1,5 +1,6 @@
 """Issue #210: the placeholder publisher name and push origin never reach a buyer."""
 
+import json
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -80,3 +81,27 @@ async def test_agent_card_provider_name(overrides, provider):
             response = await client.get("/.well-known/agent.json")
 
     assert response.json()["provider"]["name"] == provider
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "entry, provider",
+    [
+        ({"name": "Real Pub Ltd"}, "Real Pub Ltd"),
+        ({"is_confidential": 1}, "Ad Seller Agent"),
+    ],
+    ids=["sellers-json-name", "confidential"],
+)
+async def test_agent_card_provider_name_from_sellers_json(tmp_path, entry, provider):
+    path = tmp_path / "sellers.json"
+    seller = {"seller_id": "pub-1", "seller_type": "PUBLISHER", **entry}
+    path.write_text(json.dumps({"version": "1.0", "sellers": [seller]}))
+
+    await test_agent_card_provider_name(
+        {
+            "seller_organization_id": "pub-1",
+            "seller_domain": "pub.example",
+            "sellers_json_path": str(path),
+        },
+        provider,
+    )
