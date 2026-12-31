@@ -20,6 +20,9 @@ class SQLiteBackend(StorageBackend):
     Suitable for development and single-instance deployments.
     """
 
+    # How long a write waits for a lock held by another connection (ms).
+    BUSY_TIMEOUT_MS = 30000
+
     def __init__(self, database_url: str):
         """Initialize SQLite backend.
 
@@ -42,6 +45,12 @@ class SQLiteBackend(StorageBackend):
             db_dir.mkdir(parents=True, exist_ok=True)
 
         self._connection = await aiosqlite.connect(self.db_path)
+
+        # Wait for a lock held by another connection or process instead of
+        # failing at once, and use WAL so readers do not block writers.
+        await self._connection.execute(f"PRAGMA busy_timeout = {self.BUSY_TIMEOUT_MS}")
+        async with self._connection.execute("PRAGMA journal_mode = WAL") as cursor:
+            await cursor.fetchone()
 
         # Create key-value table
         await self._connection.execute("""
