@@ -3,6 +3,7 @@
 
 """Unit tests for Ad Seller System storage backends."""
 
+import asyncio
 import os
 import tempfile
 
@@ -156,6 +157,76 @@ class TestSQLiteBackend:
 
         assert result is not None
         assert result["deal_type"] == "preferred_deal"
+
+    @pytest.mark.asyncio
+    async def test_connect_enables_wal_and_busy_timeout(self, sqlite_backend):
+        """Connection uses WAL and a generous busy timeout for concurrent writers."""
+        async with sqlite_backend._connection.execute("PRAGMA journal_mode") as cursor:
+            row = await cursor.fetchone()
+        assert row[0].lower() == "wal"
+
+        async with sqlite_backend._connection.execute("PRAGMA busy_timeout") as cursor:
+            row = await cursor.fetchone()
+        assert row[0] >= SQLiteBackend.BUSY_TIMEOUT_MS
+
+    @pytest.mark.asyncio
+    async def test_write_from_second_connection_waits_for_other_writer(self):
+        """A second connection waits for a held write lock instead of failing at once."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "test.db")
+            holder = SQLiteBackend(f"sqlite:///{db_path}")
+            waiter = SQLiteBackend(f"sqlite:///{db_path}")
+            await holder.connect()
+            await waiter.connect()
+            try:
+                await holder._connection.execute("BEGIN IMMEDIATE")
+                await holder._connection.execute(
+                    "INSERT OR REPLACE INTO kv_store (key, value, expires_at) VALUES (?, ?, NULL)",
+                    ("held", '"1"'),
+                )
+
+                # Release the write lock while the other connection is waiting for it.
+                async def release() -> None:
+                    await asyncio.sleep(0.3)
+                    await holder._connection.commit()
+
+                release_task = asyncio.create_task(release())
+                try:
+                    await waiter.set("written", 2)
+                finally:
+                    await release_task
+
+                assert await holder.get("written") == 2
+            finally:
+                await holder.disconnect()
+                await waiter.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_write_is_not_blocked_by_open_read_transaction(self):
+        """A reader in another connection does not block a writer (WAL)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "test.db")
+            reader = SQLiteBackend(f"sqlite:///{db_path}")
+            writer = SQLiteBackend(f"sqlite:///{db_path}")
+            await reader.connect()
+            await writer.connect()
+            try:
+                await reader.set("seed", 1)
+                await reader._connection.execute("BEGIN")
+                async with reader._connection.execute(
+                    "SELECT value FROM kv_store WHERE key = ?", ("seed",)
+                ) as cursor:
+                    assert await cursor.fetchone() is not None
+
+                await writer.set("written", 2)
+                assert await writer.get("written") == 2
+
+                # The reader keeps its snapshot until it ends its own transaction.
+                await reader._connection.rollback()
+                assert await reader.get("written") == 2
+            finally:
+                await reader.disconnect()
+                await writer.disconnect()
 
 
 class TestStorageFactory:
